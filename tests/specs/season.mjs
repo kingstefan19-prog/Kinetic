@@ -83,7 +83,7 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     assert.match(r.main.reason, /Ausdauer halten/);
     assert.ok(r.alt && (r.alt.kind === 'mobility' || r.alt.kind === 'rest'));
     c.renderTodayCard();
-    assert.match(c.document.getElementById('todayCard').innerHTML, /id="condLog" onclick="openDaySheet\(localDayStr\(Date.now\(\)\),'intervals'\)">Intervalle eintragen/);
+    assert.match(c.document.getElementById('todayCard').innerHTML, /id="condLog" onclick="openDaySheet\(localDayStr\(Date.now\(\)\),'intervals'\)">Intervalle \(Rad\) eintragen/);
     assert.ok(c.openDaySheet('2026-12-08', 'intervals'));
     assert.equal(c._daySheet.key, 'intervals', 'Tagesblatt mit Intervallen vorausgewählt');
     // zwei Einheiten diese Woche (Mo + heute früh) → keine weitere
@@ -184,5 +184,47 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     b.startWorkout('wed', { fromRec: true });
     const n2 = b.AppState.activeSession.exercises.map((e) => e.n);
     assert.ok(!n2.includes('Kniebeuge (LH)') && n2.filter((x) => x === 'Beinpresse').length === 1, 'Kniebeuge raus, Beinpresse nicht doppelt');
+  });
+
+  test('V3 Tagesvorschlag: keine Einheit mit Fokus auf der verletzten Region; Ausdauer passend zur Region', () => {
+    const leg = app({ user: { injury: { region: 'leg_l', since: '2026-12-07' } } });
+    const r = leg.flexSuggestion();
+    assert.ok(!(r.candidates || []).some((c) => c.focus.includes('legs')), 'kein Lower');
+    assert.equal(r.main.kind, 'unit');
+    assert.match(r.main.label, /Upper/);
+    assert.match(r.main.reason, /Danach: 20–30 Min Armergometer oder Schwimmen/, 'Ausdauer ohne Beine – auch in der Saison');
+    // Bein verletzt, Oberkörper gestern trainiert → Armergometer als Einheit
+    const plan = [{ id: 'up', type: 'gym', name: 'Upper', ex: [{ n: 'Bankdrücken (LH)', s: '4×5-8' }, { n: 'Klimmzüge', s: '4×6-10' }] },
+      { id: 'lo', type: 'gym', name: 'Lower', ex: [{ n: 'Kniebeuge (LH)', s: '4×5-8' }, { n: 'Beinpresse', s: '3×10-12' }] }];
+    const hist = [sess('2026-12-07T17:00:00', 'Upper', ['Bankdrücken (LH)', 'Klimmzüge'], 6)];
+    const l2 = loadApp({ plan, schedule: SCHED(), history: hist, user: { injury: { region: 'leg_r', since: '2026-12-01' } } }, { now: NOW });
+    const r2 = l2.flexSuggestion();
+    assert.equal(r2.main.kind, 'conditioning');
+    assert.equal(r2.main.key, 'armcardio');
+    assert.equal(r2.main.label, 'Armergometer/Schwimmen');
+    assert.equal(l2.activityEntryLoad({ activity: 'armcardio', minutes: 30, rpe: 8 }).legs, 0);
+    // Arm verletzt → kein Upper
+    const arm = app({ schedule: { appointments: [] }, user: { injury: { region: 'arm_l', since: '2026-12-07' } } });   // ohne Spiel am Wochenende
+    const ra = arm.flexSuggestion();
+    assert.ok(!(ra.candidates || []).some((c) => c.focus.includes('push') || c.focus.includes('pull')));
+    assert.equal(ra.main.label, 'Lower');
+    // Manueller Start einer betroffenen Einheit: Hinweis statt Sperre
+    const hints = leg.manualStartCheck(leg.AppState.plan.find((d) => d.id === 'wed')).hints.join(' ');
+    assert.match(hints, /Verletzung Bein links: betroffene Übungen pausiert, gesunde Seite einbeinig/);
+  });
+
+  test('V3 Deload-Stagnation und Präventions-Hinweis pausieren während der Verletzung', () => {
+    const days = ['2026-11-16', '2026-11-23', '2026-11-30'];
+    const FLAT = (ex) => days.map((d) => ({ ts: Date.parse(d + 'T17:00:00'), dayName: 'GK', durationMs: 3e6, volume: 0,
+      sets: ex.map((e) => ({ ex: e, w: 100, r: 5, rpe: 8 })) }));
+    const P5 = [{ id: 'gk', type: 'gym', name: 'GK', ex: [{ n: 'Bankdrücken (LH)', s: '4×5-8' }, { n: 'Kniebeuge (LH)', s: '4×5-8' }] }];
+    const mk = (user) => { const c = loadApp({ plan: P5, history: FLAT(['Bankdrücken (LH)', 'Kniebeuge (LH)']), user }, { now: '2026-12-02T10:00:00' });
+      c.mesoWeek = () => 3; c.deloadActive = () => false; return c; };
+    assert.ok(mk({}).needsDeload(), 'ohne Verletzung: Deload-Vorschlag');
+    assert.equal(mk({ injury: { region: 'back', since: '2026-12-01' } }).needsDeload(), null);
+    const noPrev = PLAN().map((d) => Object.assign(d, { ex: (d.ex || []).filter((e) => !/Nordic|Copenhagen/.test(e.n)) }));
+    assert.ok(app({ user: { trainingGoal: 'athlete' }, plan: noPrev }).missingPrevent().length > 0, 'gesund: Hinweis');
+    const at = app({ user: { trainingGoal: 'athlete', injury: { region: 'leg_l', since: '2026-12-07' } }, plan: noPrev });
+    assert.deepEqual(plain(at.missingPrevent()), [], 'kein "Nordic einplanen?" bei Bein-Verletzung');
   });
 }
