@@ -99,4 +99,27 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     assert.equal(c.activityEntryLoad({ activity: 'intervals', minutes: 45, rpe: 9 }).legs, 2);
     assert.equal(c.activityEntryLoad({ activity: 'intervals', minutes: 45, rpe: 9 }).push, 0);
   });
+
+  test('W3 Trainingsstart: 21 Tage vorher Lauf-Steigerung in 3 Stufen, am Tag selbst "Auf Saison umstellen"', () => {
+    const notifs = (now, restart) => {
+      const c = app({ schedule: Object.assign(SCHED(), { offPeriods: [{ from: '2026-12-01', restart }] }) }, now);
+      c.renderSmartNotifs();
+      return c.document.getElementById('smartNotifs').innerHTML;
+    };
+    assert.doesNotMatch(notifs('2026-12-08T09:00:00', '2027-01-15'), /Trainingsstart/, '38 Tage vorher: noch nichts');
+    assert.match(notifs('2026-12-25T09:00:00', '2027-01-15'), /Trainingsstart in 21 Tagen: Laufen steigern.*Woche 1 von 3/s);
+    assert.match(notifs('2027-01-05T09:00:00', '2027-01-15'), /Trainingsstart in 10 Tagen.*Woche 2 von 3/s);
+    assert.match(notifs('2027-01-14T09:00:00', '2027-01-15'), /Trainingsstart in 1 Tag:.*Woche 3 von 3/s);
+    const due = notifs('2027-01-15T09:00:00', '2027-01-15');
+    assert.match(due, /Trainingsstart erreicht/);
+    assert.match(due, /setSeason\('in'\)/);
+    // Datum setzen über das Feld
+    const c = app({ schedule: OFF() });
+    assert.ok(c.setSeasonRestart('2027-01-15'));
+    assert.equal(c.daysToRestart(), 38);
+    c.renderApptSettings();
+    assert.match(c.document.getElementById('apptSettings').innerHTML, /id="seasonRestart"[^>]*value="2027-01-15"/);
+    assert.equal(c.setSeasonRestart('15.01.'), false);
+    assert.ok(c.flexSchedule().activities.run, 'Aktivität "Laufen" zum Eintragen');
+  });
 }
