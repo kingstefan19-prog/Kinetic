@@ -5,6 +5,18 @@ const plain = (x) => JSON.parse(JSON.stringify(x));
 
 export default function ({ test, assert, loadApp, loadFixture }) {
   const PLAN = () => plain(loadApp({}).plan3plus1());
+// fix/no-rdl: RDL steht nicht mehr in plan3plus1(). Die Überspringen-Mechanik wird
+// weiter am Beispiel RDL geprüft – mit einem Nutzer, der RDL macht (excludedEx: [])
+// und dem alten Lower-Tag (RDL 3×8-10, Beinbeuger 2×10-12).
+  function legacy3plus1(loadApp) {
+  const p = plain(loadApp({}).plan3plus1());
+  const wed = p.find((d) => d.id === 'wed');
+  wed.ex.splice(1, 0, { n: 'Rumänisches Kreuzheben (LH)', s: '3×8-10', note: 'RIR 2-3' });
+  const bb = wed.ex.find((e) => e.n === 'Beinbeuger (Maschine liegend)'); bb.s = '2×10-12'; bb.note = 'RIR 2';
+  return p;
+}
+  const RDL_USER = { excludedEx: [] };
+
 
   // ── A1 Ziel-Schalter ──
   test('A1 Ohne Feld: Recomp; im Profil auf Athlet umschaltbar, gespeichert und im Backup', () => {
@@ -415,7 +427,7 @@ export default function ({ test, assert, loadApp, loadFixture }) {
   });
 
   test('A11 "Nächste Übung" gesperrt, bis jeder Satz einer Hauptübung einen RIR hat; leere Übung → Ersatz mit wenig Überschneidung', () => {
-    const c = athleteApp({}, '2026-11-10T10:00:00');
+    const c = athleteApp({ plan: legacy3plus1(loadApp), user: RDL_USER }, '2026-11-10T10:00:00');   // Nutzer, der RDL macht
     c.startWorkout(c.AppState.plan.find((d) => d.name === 'Lower').id);
     const s = c.AppState.activeSession;
     const k = s.exercises[0];
