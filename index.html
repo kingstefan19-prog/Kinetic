@@ -334,6 +334,8 @@ body{background:var(--bg);color:var(--t1);font-family:var(--f);font-size:15px;li
 .wday-l{font-size:12px;color:var(--t2);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px}
 .wday .ok{color:var(--green);font-weight:700}
 .wday .plan{color:var(--blue)}
+.wstrip-note{margin-top:var(--s2);font-size:12px}
+.wstrip-note .plan{color:var(--blue)}
 .ww-row{display:flex;gap:var(--s2);align-items:center}
 .ww-row .li{flex:1;text-align:left;padding:10px 14px;min-height:44px}
 .ww-row .btn{width:auto;margin:0;min-height:44px;padding:10px 16px}
@@ -2509,6 +2511,8 @@ function lastRotationEntry(until){
     var ts = activityTs(a);
     if(a && a.status!=='cancelled' && ts<=t && unitOfSession(a) && (!best || ts>best.ts)) best = {ts:ts, unit:unitOfSession(a)};
   });
+  // Wochen-Vorschau: geplante Einheiten zählen für die Rotation mit
+  if(_forecast) _forecast.events.forEach(function(e){ if(e.unit && e.ts<=t && (!best || e.ts>best.ts)) best = {ts:e.ts, unit:e.unit}; });
   return best;
 }
 function activityTs(a){ return a && a.ts ? +a.ts : Date.parse(String(a && a.d)+'T'+((a && a.time)||'18:00')+':00'); }
@@ -2652,6 +2656,7 @@ function flexEvents(until){
     out.push({ts:o.ts, kind:'activity', key:o.appt.activity, label:o.appt.name, auto:true,
       load:o.appt.activity==='match' ? matchLoadForMinutes(base, mins[o.key]) : base, ref:{o:o.key}});
   });
+  if(_forecast) _forecast.events.forEach(function(e){ if(e.ts<=t) out.push(e); });   // Wochen-Vorschau
   return out.sort(function(x, y){ return x.ts - y.ts; });
 }
 // Erholungszeit je Stufe (anpassbar, optional je Gruppe: recoveryHours.legs = {3:96})
@@ -2713,7 +2718,7 @@ var COND_PER_WEEK = 2, COND_KEY = 'intervals';
 var COND_KEYS = ['intervals', 'armcardio', 'run'];
 function conditioningThisWeek(now){
   var wk = weekKeyOf(now);
-  return (AppState.activityLog||[]).filter(function(a){
+  return (AppState.activityLog||[]).concat(_forecast ? _forecast.acts : []).filter(function(a){
     return a && COND_KEYS.indexOf(a.activity)>=0 && a.status!=='cancelled' && weekKeyOf(activityTs(a))===wk && activityTs(a) <= now;
   });
 }
@@ -2747,6 +2752,44 @@ function addConditioning(r){
   return r;
 }
 function flexSuggestion(date){ return addConditioning(flexSuggestionBase(date)); }
+
+// ── Wochen-Vorschau (feat/week-forecast) ──
+// Plant die restlichen Tage der Woche mit derselben Logik wie der Tagesvorschlag
+// (Rotation, Erholung je Gruppe, Termine, Wochenziel): Tag für Tag wird der
+// Vorschlag berechnet und als geplantes Ereignis (17 Uhr) vorgemerkt, damit der
+// nächste Tag Erholung und Rotation berücksichtigt. Nichts wird gespeichert –
+// die Vorschau passt sich jeden Tag an das an, was wirklich im Log steht.
+var _forecast = null;   // {events:[…], acts:[…]} nur während weekForecast()
+function weekForecast(date){
+  var now = date==null ? Date.now() : +new Date(date), out = {};
+  if(!rotationUnits().length) return out;
+  var mon = weekKeyOf(now), today = localDayStr(now);
+  _forecast = {events:[], acts:[]};
+  try {
+    for(var k=1; k<=7; k++){
+      var day = new Date(mon); day.setDate(day.getDate()+k-1);
+      var ds = localDayStr(day.getTime());
+      if(ds <= today) continue;
+      var r = flexSuggestion(Date.parse(ds+'T09:00:00')), m = r.main, ts = Date.parse(ds+'T17:00:00');
+      if(m && m.kind==='unit'){
+        var u = m.day, load = m.variant==='compact' && typeof compactLegDay==='function' ? unitLoad(compactLegDay(u)) : unitLoad(u);
+        _forecast.events.push({ts:ts, kind:'gym', key:'gym:'+u.id, label:m.label, load:load, unit:u, ref:{f:ds}, forecast:true});
+        out[ds] = {kind:'unit', label:m.label, light:!!m.light, cond:!!m.condAfter};
+      } else if(m && m.kind==='conditioning'){
+        var ck = m.key || COND_KEY, a = {d:ds, activity:ck, ts:ts};
+        _forecast.acts.push(a);
+        _forecast.events.push({ts:ts, kind:'activity', key:ck, label:m.label, load:activityEntryLoad(a), ref:{f:ds}, forecast:true});
+        out[ds] = {kind:'conditioning', label:m.label};
+      } else if(m && m.kind==='appointment'){
+        out[ds] = {kind:'appointment', label:m.label};
+      } else {
+        out[ds] = {kind:m ? m.kind : 'rest', label:m ? m.label : 'Ruhetag'};
+      }
+      if(m && m.condAfter){ _forecast.acts.push({d:ds, activity:conditioningKey(), ts:ts+3600000}); }
+    }
+  } finally { _forecast = null; }
+  return out;
+}
 function flexSuggestionBase(date){
   var now = date==null ? Date.now() : +new Date(date), DAY = 86400000;
   var sch = flexSchedule(), th = sch.thresholds, goal = effectiveWeekGoal(now);
@@ -3003,6 +3046,7 @@ function renderWeekStrip(){
   var mon = weekKeyOf(Date.now()), today = localDateStr(), out = [];
   var appts = appointmentOccurrences(mon, 7);
   var sug = null; try { sug = flexSuggestion().main; } catch(e){}
+  var fc = {}; try { fc = weekForecast(); } catch(e){ log.error('weekForecast', e); }
   for(var k=0; k<7; k++){
     var day = new Date(mon); day.setDate(day.getDate()+k);
     var ds = localDayStr(day.getTime());
@@ -3022,12 +3066,22 @@ function renderWeekStrip(){
       if(!label) label = sug.label;
       title.push('Vorschlag: '+sug.label);
     }
+    var f = fc[ds];
+    if(f && !icon && (f.kind==='unit' || f.kind==='conditioning')){
+      icon = f.kind==='unit' ? '<span class="plan">●</span>' : '<span class="plan">○</span>';
+      label = f.kind==='unit' ? f.label : 'Rad';
+      title.push('Geplant: '+f.label+(f.cond ? ' + Intervalle' : ''));
+    } else if(f && !icon && ds > today){
+      title.push('Geplant: '+f.label);
+    }
     // Feature day-sheet 1: Tag antippen öffnet das Tagesblatt
     out.push('<button type="button" class="wday'+(ds===today?' today':'')+'" title="'+esc(title.join(' · '))+'" aria-label="'+esc(WEEKDAYS[k]+(title.length?': '+title.join(', '):''))+'" data-day="'+ds+'" onclick="openDaySheet(\''+ds+'\')">'
       +'<div class="wday-n">'+WEEKDAYS[k].slice(0,2)+'</div><div class="wday-d">'+day.getDate()+'.</div>'
       +'<div class="wday-i">'+(icon||'')+'</div><div class="wday-l">'+esc(label)+'</div></button>');
   }
-  c.innerHTML = '<div class="sh"><div class="sh-t">Diese Woche</div></div><div class="wstrip">'+out.join('')+'</div>';
+  c.innerHTML = '<div class="sh"><div class="sh-t">Diese Woche</div></div><div class="wstrip">'+out.join('')+'</div>'
+    +(Object.keys(fc).some(function(k){ return fc[k].kind==='unit' || fc[k].kind==='conditioning'; })
+      ? '<div class="muted wstrip-note"><span class="plan">●</span> geplant · <span class="plan">○</span> Intervalle – aus Rotation und Erholung, passt sich jeden Tag an</div>' : '');
 }
 
 // ── Tagesblatt (feat/day-sheet 1) ──
@@ -3094,6 +3148,8 @@ function daySheetHtml(){
   }
   return '<div class="ds-sheet">'
     +'<div class="ds-top"><div class="ds-title">'+esc(title)+'</div><button type="button" class="btn bg2 ds-close" onclick="closeDaySheet()" aria-label="Schließen">✕</button></div>'
+    +(future ? (function(){ var f = {}; try { f = weekForecast()[ds] || null; } catch(e){ f = null; }
+        return f ? '<div class="ds-h">Geplant</div><div class="ds-row"><div class="ds-txt"><b>'+esc(f.label)+'</b>'+(f.cond ? ' + Intervalle (Rad)' : '')+' · passt sich an, wenn du anders trainierst</div></div>' : ''; })() : '')
     +'<div class="ds-h">Feste Termine</div>'+apptHtml
     +'<div class="ds-h">Eingetragen</div>'+actHtml
     +(future ? '<div class="muted ds-note">Aktivitäten kannst du eintragen, sobald der Tag da ist.</div>' : form)
