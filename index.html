@@ -274,6 +274,12 @@ body{background:var(--bg);color:var(--t1);font-family:var(--f);font-size:15px;li
 .season-btn span{display:block;font-size:12px;color:var(--t2);margin-top:2px}
 .season-btn.on{border-color:var(--accent-fill);background:rgba(211,47,47,.12)}
 .season-note{margin-bottom:var(--s3)}
+.inj-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2);margin-top:var(--s3)}
+.inj-grid .season-btn:last-child{grid-column:1 / -1}
+.inj-state{font-size:13px;color:var(--t2);line-height:1.5}
+.inj-state b{color:var(--t1)}
+.inj-fit{margin-top:var(--s3);min-height:48px}
+.inj-note{margin-top:var(--s3)}
 .season-restart{margin:0 0 var(--s1)}
 .season-restart>span{width:auto;min-width:104px}
 .plan-appt-note{margin:-2px 2px 12px}
@@ -626,6 +632,9 @@ body{background:var(--bg);color:var(--t1);font-family:var(--f);font-size:15px;li
 
   <div class="sh"><div class="sh-t">🎯 Trainingsziel</div></div>
   <div class="c" id="goalSettings"></div>
+
+  <div class="sh"><div class="sh-t">🩹 Verletzung</div></div>
+  <div class="c" id="injurySettings"></div>
 
   <div class="sh"><div class="sh-t">🔋 Belastung & Erholung</div></div>
   <div class="c" id="loadSettings"></div>
@@ -1602,6 +1611,16 @@ function renderSmartNotifs(){
       type:'sleep', prio:1, buttons:[{label:'Ansehen', fn:'offerPermanentReplace()'}, {label:'Nein, danke', fn:'declinePermanentReplace()'}]});
   }
 
+  // V1: Verletzung aktiv – Karte bleibt sichtbar, bis "Wieder fit"
+  var inj = activeInjury();
+  if(inj){
+    var regI = INJURY_REGIONS[inj.region], dI = injuryDays();
+    notifs.push({icon:'🩹', title:'Verletzung: '+regI.label+(dI ? ' (seit '+dI+' Tag'+(dI===1?'':'en')+')' : ''),
+      body:injuryPausedText(regI)+'. Ausdauer ohne die Region: '+regI.cond+'.'
+        +(dI >= 14 ? ' Seit 2 Wochen: Freigabe mit Arzt/Physio klären.' : ' Nach Freigabe durch Arzt/Physio wieder einschalten.'),
+      type:'warn', prio:0, buttons:[{label:'Wieder fit', fn:'clearInjury()'}]});
+  }
+
   // W3: Rückkehr aus der Winterpause – Laufumfang 3 Wochen vorher steigern
   var dRs = daysToRestart();
   if(dRs!==null && dRs <= 0){
@@ -1847,6 +1866,62 @@ function renderGoalSettings(){
     +(g==='athlete' ? '<div style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--t2)">Max. Dauer je Einheit'
       +'<input class="li" type="number" min="30" max="120" step="5" value="'+sessionMaxMinutes()+'" onchange="setSessionMinutes(this.value)" style="width:70px;padding:6px;font-size:13px"> Min</div>'
       +'<label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--t2)"><input type="checkbox" id="primerToggle" '+(powerPrimerOn()?'checked':'')+' onchange="setPowerPrimer(this.checked)"> Power-Primer vor dem Training (Sprünge/explosive Würfe)</label>' : '');
+}
+
+// ── Verletzungsmodus (feat/season-injury V1) ─────────────────────────────
+// Optionales Feld AppState.user.injury = {region, since:'YYYY-MM-DD'}.
+// Trainiert wird, was gesund ist; die betroffene Region nur nach Freigabe
+// durch Arzt/Physio. Bein: gesunde Seite einbeinig weiter (Cross-Education:
+// Training einer Seite erhält einen Teil der Kraft der anderen, Manca 2017).
+var INJURY_REGIONS = {
+  leg_l: {label:'Bein links',   sub:'Knie, Sprunggelenk, Oberschenkel', groups:['legs'], side:'links',  cond:'Armergometer, Rudern ohne Beinschub oder Schwimmen mit Pull-Buoy'},
+  leg_r: {label:'Bein rechts',  sub:'Knie, Sprunggelenk, Oberschenkel', groups:['legs'], side:'rechts', cond:'Armergometer, Rudern ohne Beinschub oder Schwimmen mit Pull-Buoy'},
+  arm_l: {label:'Arm/Schulter links',  sub:'Schulter, Ellbogen, Hand', groups:['push','pull'], side:'links',  cond:'Rad oder Crosstrainer'},
+  arm_r: {label:'Arm/Schulter rechts', sub:'Schulter, Ellbogen, Hand', groups:['push','pull'], side:'rechts', cond:'Rad oder Crosstrainer'},
+  back:  {label:'Rücken', sub:'Lendenwirbelsäule, Bandscheibe', groups:[], axial:true, cond:'Gehen oder Crosstrainer'}
+};
+function activeInjury(){
+  var j = AppState.user && AppState.user.injury;
+  return (j && INJURY_REGIONS[j.region]) ? j : null;
+}
+function injuryRegion(){ var j = activeInjury(); return j ? INJURY_REGIONS[j.region] : null; }
+function injuryDays(date){
+  var j = activeInjury(); if(!j || !j.since) return 0;
+  var t0 = Date.parse(localDayStr(date==null ? Date.now() : +new Date(date))+'T00:00:00');
+  return Math.max(0, Math.round((t0 - Date.parse(j.since+'T00:00:00'))/86400000));
+}
+function setInjury(region){
+  if(!INJURY_REGIONS[region]) return false;
+  var j = activeInjury();
+  AppState.user.injury = {region:region, since:(j && j.since) ? j.since : localDayStr(Date.now())};
+  AppState.save(); injuryRefresh();
+  toast('Verletzung: '+INJURY_REGIONS[region].label+' – Plan angepasst');
+  return true;
+}
+function clearInjury(){
+  if(!activeInjury()) return false;
+  delete AppState.user.injury;
+  AppState.save(); injuryRefresh();
+  toast('✅ Wieder fit – volle Pläne aktiv');
+  return true;
+}
+function injuryRefresh(){ safeCall(renderInjurySettings); safeCall(renderSmartNotifs); safeCall(renderTodayCard); safeCall(renderWeekStrip); safeCall(renderPlan); }
+function injuryPausedText(reg){
+  if(reg.groups.indexOf('legs')>=0) return 'Beinübungen pausiert, gesunde Seite ('+(reg.side==='links'?'rechts':'links')+') einbeinig möglich';
+  if(reg.groups.indexOf('push')>=0) return 'Oberkörper-Übungen pausiert, Beine und Rumpf normal';
+  return 'Übungen mit Last auf der Wirbelsäule durch Geräte ersetzt';
+}
+function renderInjurySettings(){
+  var c = el('injurySettings'); if(!c) return;
+  var j = activeInjury(), reg = injuryRegion();
+  var btns = Object.keys(INJURY_REGIONS).map(function(k){ var r = INJURY_REGIONS[k], on = j && j.region===k;
+    return '<button type="button" class="season-btn'+(on?' on':'')+'" data-injury="'+k+'" onclick="setInjury(\''+k+'\')"><b>'+esc(r.label)+(on?' ✓':'')+'</b><span>'+esc(r.sub)+'</span></button>'; }).join('');
+  c.innerHTML = (j
+      ? '<div class="inj-state"><b>'+esc(reg.label)+'</b> seit '+injuryDays()+' Tag'+(injuryDays()===1?'':'en')+' · '+esc(injuryPausedText(reg))+'.</div>'
+        +'<button type="button" class="btn bp inj-fit" id="injuryFit" onclick="clearInjury()">Wieder fit</button>'
+      : '<div class="muted inj-intro">Bei einer Verletzung die Region wählen: Die App pausiert betroffene Übungen, plant um und schlägt Ausdauer ohne die Region vor.</div>')
+    +'<div class="inj-grid">'+btns+'</div>'
+    +'<div class="muted inj-note">Keine Diagnose: Bei einer echten Verletzung gilt, was Arzt oder Physio sagen. Nach der Freigabe „Wieder fit“ tippen.</div>';
 }
 
 // A2: Übungsrollen. Override "role" am Plan-Eintrag, dann Tabelle, dann Regel
@@ -2797,7 +2872,7 @@ function renderTodayCard(){
 
 // C5: Icon aus dem Inline-Sprite; Hinweis-Karten bekommen SVG statt Emoji
 function icon(name, cls){ return '<svg class="ic'+(cls?' '+cls:'')+'" aria-hidden="true"><use href="#i-'+name+'"/></svg>'; }
-var NOTIF_ICON = {'😌':'moon', '📅':'calendar', '🛡️':'shield', '⏸️':'pause', '🔄':'swap', '🎯':'target', '🏆':'trophy',
+var NOTIF_ICON = {'🩹':'alert', '😌':'moon', '📅':'calendar', '🛡️':'shield', '⏸️':'pause', '🔄':'swap', '🎯':'target', '🏆':'trophy',
   '😴':'moon', '💾':'save', '⏱':'clock', '🛟':'restore', '📊':'calendar', '⚖️':'alert', '⌚':'clock'};
 
 // feat/day-sheet 3: Termine & Aktivitäten im Plan-Tab ein-/ausblenden
@@ -7174,6 +7249,7 @@ function renderBenchmarks(){
 function refreshDataPage(){
   safeCall(loadProfileInputs);
   safeCall(renderGoalSettings);
+  safeCall(renderInjurySettings);
   safeCall(renderApptSettings);
   safeCall(renderLoadSettings);
   safeCall(renderBenchmarks);

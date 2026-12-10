@@ -122,4 +122,33 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     assert.equal(c.setSeasonRestart('15.01.'), false);
     assert.ok(c.flexSchedule().activities.run, 'Aktivität "Laufen" zum Eintragen');
   });
+
+  // ── V Verletzung ──
+  test('V1 Verletzung wählen: Feld user.injury, Profil-Bereich, Karte bis "Wieder fit"', () => {
+    const c = app();
+    assert.equal(c.activeInjury(), null);
+    c.renderInjurySettings();
+    const p0 = c.document.getElementById('injurySettings').innerHTML;
+    for (const k of ['leg_l', 'leg_r', 'arm_l', 'arm_r', 'back']) assert.match(p0, new RegExp('data-injury="' + k + '"'));
+    assert.match(p0, /Keine Diagnose/);
+    assert.ok(c.setInjury('leg_l'));
+    assert.deepEqual(plain(c.AppState.user.injury), { region: 'leg_l', since: '2026-12-08' });
+    assert.equal(c.DB.get('user', {}).injury.region, 'leg_l', 'gespeichert');
+    assert.match(c.document.getElementById('injurySettings').innerHTML, /<b>Bein links<\/b> seit 0 Tagen · Beinübungen pausiert, gesunde Seite \(rechts\)/);
+    c.renderSmartNotifs();
+    const n = c.document.getElementById('smartNotifs').innerHTML.split('<details')[0];
+    assert.match(n, /Verletzung: Bein links/, 'Karte ganz oben');
+    assert.match(n, /Armergometer/);
+    assert.match(n, /clearInjury\(\)[^>]*>Wieder fit/);
+    // Region wechseln behält das Startdatum; nach 14 Tagen Hinweis auf Freigabe
+    const d = app({ user: { injury: { region: 'leg_l', since: '2026-11-20' } } });
+    d.setInjury('leg_r');
+    assert.equal(d.AppState.user.injury.since, '2026-11-20');
+    d.renderSmartNotifs();
+    assert.match(d.document.getElementById('smartNotifs').innerHTML, /seit 18 Tagen.*Freigabe mit Arzt\/Physio klären/s);
+    assert.ok(c.clearInjury());
+    assert.equal(c.AppState.user.injury, undefined);
+    assert.equal(c.clearInjury(), false);
+    assert.equal(c.setInjury('kopf'), false);
+  });
 }
