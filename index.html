@@ -268,6 +268,20 @@ body{background:var(--bg);color:var(--t1);font-family:var(--f);font-size:15px;li
 .td-go{flex:2}.td-alt{flex:1;font-size:13px}
 .td-other{margin-top:8px;width:100%;min-height:44px;padding:8px;background:var(--card2);border:1px solid var(--border);border-radius:6px;color:var(--t2);font-size:13px}
 .td-check{border:1px solid var(--orange)}
+.season-row{display:flex;gap:var(--s2);margin-bottom:var(--s3)}
+.season-btn{flex:1;min-height:56px;padding:var(--s2) var(--s3);border-radius:10px;text-align:left;font-family:var(--f);border:1.5px solid var(--border2);background:var(--card2);color:var(--t1);cursor:pointer}
+.season-btn b{display:block;font-size:14px}
+.season-btn span{display:block;font-size:12px;color:var(--t2);margin-top:2px}
+.season-btn.on{border-color:var(--accent-fill);background:rgba(211,47,47,.12)}
+.season-note{margin-bottom:var(--s3)}
+.inj-grid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2);margin-top:var(--s3)}
+.inj-grid .season-btn:last-child{grid-column:1 / -1}
+.inj-state{font-size:13px;color:var(--t2);line-height:1.5}
+.inj-state b{color:var(--t1)}
+.inj-fit{margin-top:var(--s3);min-height:48px}
+.inj-note{margin-top:var(--s3)}
+.season-restart{margin:0 0 var(--s1)}
+.season-restart>span{width:auto;min-width:104px}
 .plan-appt-note{margin:-2px 2px 12px}
 .td-cancel{margin-top:10px;min-height:44px;font-size:13px}
 .td-check>.btn{margin:10px 0 0;font-size:13px;min-height:44px}
@@ -618,6 +632,9 @@ body{background:var(--bg);color:var(--t1);font-family:var(--f);font-size:15px;li
 
   <div class="sh"><div class="sh-t">🎯 Trainingsziel</div></div>
   <div class="c" id="goalSettings"></div>
+
+  <div class="sh"><div class="sh-t">🩹 Verletzung</div></div>
+  <div class="c" id="injurySettings"></div>
 
   <div class="sh"><div class="sh-t">🔋 Belastung & Erholung</div></div>
   <div class="c" id="loadSettings"></div>
@@ -1594,6 +1611,28 @@ function renderSmartNotifs(){
       type:'sleep', prio:1, buttons:[{label:'Ansehen', fn:'offerPermanentReplace()'}, {label:'Nein, danke', fn:'declinePermanentReplace()'}]});
   }
 
+  // V1: Verletzung aktiv – Karte bleibt sichtbar, bis "Wieder fit"
+  var inj = activeInjury();
+  if(inj){
+    var regI = INJURY_REGIONS[inj.region], dI = injuryDays();
+    notifs.push({icon:'🩹', title:'Verletzung: '+regI.label+(dI ? ' (seit '+dI+' Tag'+(dI===1?'':'en')+')' : ''),
+      body:injuryPausedText(regI)+'. Ausdauer ohne die Region: '+regI.cond+'.'
+        +(dI >= 14 ? ' Seit 2 Wochen: Freigabe mit Arzt/Physio klären.' : ' Nach Freigabe durch Arzt/Physio wieder einschalten.'),
+      type:'warn', prio:0, buttons:[{label:'Wieder fit', fn:'clearInjury()'}]});
+  }
+
+  // W3: Rückkehr aus der Winterpause – Laufumfang 3 Wochen vorher steigern
+  var dRs = daysToRestart();
+  if(dRs!==null && dRs <= 0){
+    notifs.push({icon:'📅', title:'Trainingsstart erreicht', body:'Die Winterpause ist vorbei: auf Saison umstellen, dann zählen die festen Termine wieder.',
+      type:'warn', prio:1, buttons:[{label:'Auf Saison umstellen', fn:'setSeason(\'in\')'}]});
+  } else if(dRs!==null && dRs <= RAMP_DAYS){
+    var wkR = Math.min(3, Math.max(1, 4 - Math.ceil(dRs/7)));
+    notifs.push({icon:'🎯', title:'Trainingsstart in '+dRs+' Tag'+(dRs===1?'':'en')+': Laufen steigern',
+      body:'Woche '+wkR+' von 3: '+['2× 20–25 Min locker laufen, danach 4–6 Steigerungsläufe.','2–3× 30 Min mit Tempowechseln, 1× kurze Sprints (6×20 m).','Fußballnahe Läufe: Richtungswechsel, 8×30 m Sprints, 1 Einheit mit Ball.'][wkR-1]
+        +' Ein Sprung von fast null auf volles Training erhöht das Zerrungsrisiko. Läufe im Tagesblatt als „Laufen“ eintragen.', type:'sleep', prio:1});
+  }
+
   // C2: Wiegen über das Wochenfeld "Gewicht" (renderWeeklyWeight)
 
   // RPE-Varianz-Check (Spec 4.2) → AMRAP-Satz zur Kalibrierung
@@ -1829,6 +1868,108 @@ function renderGoalSettings(){
       +'<label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--t2)"><input type="checkbox" id="primerToggle" '+(powerPrimerOn()?'checked':'')+' onchange="setPowerPrimer(this.checked)"> Power-Primer vor dem Training (Sprünge/explosive Würfe)</label>' : '');
 }
 
+// ── Verletzungsmodus (feat/season-injury V1) ─────────────────────────────
+// Optionales Feld AppState.user.injury = {region, since:'YYYY-MM-DD'}.
+// Trainiert wird, was gesund ist; die betroffene Region nur nach Freigabe
+// durch Arzt/Physio. Bein: gesunde Seite einbeinig weiter (Cross-Education:
+// Training einer Seite erhält einen Teil der Kraft der anderen, Manca 2017).
+var INJURY_REGIONS = {
+  leg_l: {label:'Bein links',   sub:'Knie, Sprunggelenk, Oberschenkel', groups:['legs'], side:'links',  cond:'Armergometer, Rudern ohne Beinschub oder Schwimmen mit Pull-Buoy'},
+  leg_r: {label:'Bein rechts',  sub:'Knie, Sprunggelenk, Oberschenkel', groups:['legs'], side:'rechts', cond:'Armergometer, Rudern ohne Beinschub oder Schwimmen mit Pull-Buoy'},
+  arm_l: {label:'Arm/Schulter links',  sub:'Schulter, Ellbogen, Hand', groups:['push','pull'], side:'links',  cond:'Rad oder Crosstrainer'},
+  arm_r: {label:'Arm/Schulter rechts', sub:'Schulter, Ellbogen, Hand', groups:['push','pull'], side:'rechts', cond:'Rad oder Crosstrainer'},
+  back:  {label:'Rücken', sub:'Lendenwirbelsäule, Bandscheibe', groups:[], axial:true, cond:'Gehen oder Crosstrainer'}
+};
+function activeInjury(){
+  var j = AppState.user && AppState.user.injury;
+  return (j && INJURY_REGIONS[j.region]) ? j : null;
+}
+function injuryRegion(){ var j = activeInjury(); return j ? INJURY_REGIONS[j.region] : null; }
+function injuryDays(date){
+  var j = activeInjury(); if(!j || !j.since) return 0;
+  var t0 = Date.parse(localDayStr(date==null ? Date.now() : +new Date(date))+'T00:00:00');
+  return Math.max(0, Math.round((t0 - Date.parse(j.since+'T00:00:00'))/86400000));
+}
+function setInjury(region){
+  if(!INJURY_REGIONS[region]) return false;
+  var j = activeInjury();
+  AppState.user.injury = {region:region, since:(j && j.since) ? j.since : localDayStr(Date.now())};
+  AppState.save(); injuryRefresh();
+  toast('Verletzung: '+INJURY_REGIONS[region].label+' – Plan angepasst');
+  return true;
+}
+function clearInjury(){
+  if(!activeInjury()) return false;
+  delete AppState.user.injury;
+  AppState.save(); injuryRefresh();
+  toast('✅ Wieder fit – volle Pläne aktiv');
+  return true;
+}
+function injuryRefresh(){ safeCall(renderInjurySettings); safeCall(renderSmartNotifs); safeCall(renderTodayCard); safeCall(renderWeekStrip); safeCall(renderPlan); }
+function injuryPausedText(reg){
+  if(reg.groups.indexOf('legs')>=0) return 'Beinübungen pausiert, gesunde Seite ('+(reg.side==='links'?'rechts':'links')+') einbeinig möglich';
+  if(reg.groups.indexOf('push')>=0) return 'Oberkörper-Übungen pausiert, Beine und Rumpf normal';
+  return 'Übungen mit Last auf der Wirbelsäule durch Geräte ersetzt';
+}
+function renderInjurySettings(){
+  var c = el('injurySettings'); if(!c) return;
+  var j = activeInjury(), reg = injuryRegion();
+  var btns = Object.keys(INJURY_REGIONS).map(function(k){ var r = INJURY_REGIONS[k], on = j && j.region===k;
+    return '<button type="button" class="season-btn'+(on?' on':'')+'" data-injury="'+k+'" onclick="setInjury(\''+k+'\')"><b>'+esc(r.label)+(on?' ✓':'')+'</b><span>'+esc(r.sub)+'</span></button>'; }).join('');
+  c.innerHTML = (j
+      ? '<div class="inj-state"><b>'+esc(reg.label)+'</b> seit '+injuryDays()+' Tag'+(injuryDays()===1?'':'en')+' · '+esc(injuryPausedText(reg))+'.</div>'
+        +'<button type="button" class="btn bp inj-fit" id="injuryFit" onclick="clearInjury()">Wieder fit</button>'
+      : '<div class="muted inj-intro">Bei einer Verletzung die Region wählen: Die App pausiert betroffene Übungen, plant um und schlägt Ausdauer ohne die Region vor.</div>')
+    +'<div class="inj-grid">'+btns+'</div>'
+    +'<div class="muted inj-note">Keine Diagnose: Bei einer echten Verletzung gilt, was Arzt oder Physio sagen. Nach der Freigabe „Wieder fit“ tippen.</div>';
+}
+
+// V2: Einheit für die Verletzung anpassen (Plan bleibt unverändert).
+// Bein: beidbeinige Übungen pausiert; Beinstrecker/Beinbeuger/Beinpresse
+// einbeinig mit der gesunden Seite (eigene Namen, damit Historie und
+// Startgewichte der beidbeinigen Übungen nicht verfälscht werden).
+// Arm/Schulter: Druck- und Zugübungen pausiert. Rücken: Langhantel-Übungen
+// mit Last auf der Wirbelsäule durch Geräte ersetzt.
+var INJURY_SINGLE_LEG = [[/beinstrecker|leg extension/i, 'Beinstrecker einbeinig (gesunde Seite)'],
+  [/beinbeuger|leg curl/i, 'Beinbeuger einbeinig (gesunde Seite)'], [/beinpresse|leg press/i, 'Beinpresse einbeinig (gesunde Seite)']];
+var INJURY_AXIAL = [[/kniebeuge \(lh\)|front squat|back squat|good ?morning/i, 'Beinpresse'],
+  [/kreuzheb|deadlift|hyperext/i, 'Beinbeuger (Maschine sitzend)'],
+  [/rudern \(lh|pendlay|t-?bar/i, 'Seilzugrudern (eng)'],
+  [/schulterdrücken \(lh|military|overhead press/i, 'Schulterdrücken (Maschine)']];
+function injuryGroupsOf(exName){
+  var g = {};
+  primaryMuscles(exName).forEach(function(m){ if(FLEX_GROUP_OF[m]) g[FLEX_GROUP_OF[m]] = 1; });
+  return Object.keys(g);
+}
+function injuryBlocks(exName, reg){
+  reg = reg || injuryRegion(); if(!reg || !reg.groups.length) return false;
+  return injuryGroupsOf(exName).some(function(g){ return reg.groups.indexOf(g) >= 0; });
+}
+function injuryAdjustDay(day){
+  var reg = injuryRegion();
+  if(!reg || !day || day.type!=='gym') return {day:day, hints:[], paused:[], swapped:[]};
+  var names = {}, out = [], paused = [], swapped = [];
+  (day.ex||[]).forEach(function(e){ names[e.n] = 1; });
+  (day.ex||[]).forEach(function(e){
+    var repl = null;
+    if(reg.axial){
+      INJURY_AXIAL.some(function(r){ if(r[0].test(e.n)){ repl = r[1]; return true; } return false; });
+      if(!repl){ out.push(e); return; }
+    } else if(injuryBlocks(e.n, reg)){
+      if(reg.groups.indexOf('legs')>=0) INJURY_SINGLE_LEG.some(function(r){ if(r[0].test(e.n)){ repl = r[1]; return true; } return false; });
+      if(!repl){ paused.push(e.n); return; }
+    } else { out.push(e); return; }
+    if(names[repl]){ paused.push(e.n); return; }        // Ersatz steht schon in der Einheit
+    names[repl] = 1;
+    swapped.push({from:e.n, to:repl});
+    out.push(Object.assign({}, e, {n:repl, note:(reg.side && /einbeinig/.test(repl) ? 'Nur '+(reg.side==='links'?'rechts':'links')+' · ' : '')+'statt '+exShortName(e.n)+' (Verletzung)', role:undefined}));
+  });
+  var hints = [];
+  if(paused.length) hints.push('Verletzung '+reg.label+': '+paused.map(exShortName).join(', ')+' pausiert.');
+  if(swapped.length) hints.push(swapped.map(function(x){ return exShortName(x.from)+' → '+x.to; }).join(' · ')+'.');
+  return {day:Object.assign({}, day, {ex:out}), hints:hints, paused:paused, swapped:swapped};
+}
+
 // A2: Übungsrollen. Override "role" am Plan-Eintrag, dann Tabelle, dann Regel
 var ROLE_TABLE = {
   'Bankdrücken (LH)':'main-heavy', 'Kniebeuge (LH)':'main-heavy', 'Schrägbank Bankdrücken (LH)':'main-heavy',
@@ -2033,6 +2174,7 @@ function filterPreventForToday(day, date){
 var PREVENT_DEFAULT = {'Nordic Curl (Beinbizeps)':{s:'2×4-8'}, 'Copenhagen Adduction':{s:'2×20-30s', timed:true}};
 function missingPrevent(){
   if(!isAthlete() || !hasFootballAppts()) return [];
+  var injP = injuryRegion(); if(injP && injP.groups.indexOf('legs')>=0) return [];   // V3: Bein verletzt
   var names = {};
   (AppState.plan||[]).forEach(function(d){ (d && d.ex || []).forEach(function(e){ names[e.n] = 1; }); });
   return Object.keys(PREVENT_DEFAULT).filter(function(n){ return !names[n]; });
@@ -2241,7 +2383,14 @@ var FLEX_DEFAULT_ACTIVITIES = {
   soccer:  {name:'Fußballtraining', load:{legs:2, push:0, pull:0, core:1}},
   match:   {name:'Spiel',           load:{legs:3, push:0, pull:0, core:2}, refSrpe:540},
   squash:  {name:'Squash',          load:{legs:2, push:1, pull:1, core:2}},
-  mobility:{name:'Mobility',        load:{legs:0, push:0, pull:0, core:0}}
+  mobility:{name:'Mobility',        load:{legs:0, push:0, pull:0, core:0}},
+  // W2: Ausdauer halten (Winterpause, Verletzung): Rad schont Knie und Achillessehne.
+  // Referenz 240 = 30 Min × Härte 8 (z. B. 4×4 Min zügig, 3 Min locker)
+  intervals:{name:'Intervalle (Rad)', load:{legs:1, push:0, pull:0, core:0}, refSrpe:240},
+  // W3: Laufen vor dem Trainingsstart (Referenz 30 Min × Härte 6)
+  run:     {name:'Laufen',          load:{legs:2, push:0, pull:0, core:1}, refSrpe:180},
+  // V3: Ausdauer ohne Beine (Verletzung): Armergometer, Schwimmen mit Pull-Buoy
+  armcardio:{name:'Armergometer/Schwimmen', load:{legs:0, push:1, pull:1, core:1}, refSrpe:240}
 };
 var FLEX_DEFAULTS = {recoveryHours:{1:24, 2:48, 3:72}, thresholds:{main:65, min:40, rest:60, restStreak:3}, weekGoal:{min:3, max:4}};
 var FLEX_APPT_TIME = {soccer:'19:00', match:'15:00'};
@@ -2270,16 +2419,63 @@ function flexSchedule(){
   s.weekGoal = Object.assign({}, FLEX_DEFAULTS.weekGoal, s.weekGoal||{});
   return s;
 }
+// ── Saison (feat/season-injury W1) ──
+// schedule.offPeriods = [{from:'YYYY-MM-DD', to?:'YYYY-MM-DD'}] ist optional;
+// ein offener Zeitraum (ohne to) = Winterpause. Feste Termine im Zeitraum sind
+// pausiert (Training nur gelegentlich → im Tagesblatt eintragen), vorher und
+// nachher zählen sie normal. Wochenziel Gym in der Pause mindestens 4–5.
+var OFFSEASON_GOAL = {min:4, max:5};
+function offPeriods(){ var s = AppState.schedule; return (s && Array.isArray(s.offPeriods)) ? s.offPeriods : []; }
+function isOffDay(d){ return offPeriods().some(function(p){ return p && p.from && d >= p.from && (!p.to || d <= p.to); }); }
+function isOffSeason(date){ return isOffDay(localDayStr(date==null ? Date.now() : +new Date(date))); }
+function effectiveWeekGoal(date){
+  var g = flexSchedule().weekGoal;
+  return isOffSeason(date) ? {min:Math.max(g.min, OFFSEASON_GOAL.min), max:Math.max(g.max, OFFSEASON_GOAL.max)} : {min:g.min, max:g.max};
+}
+// W3: Trainingsstart nach der Winterpause (optional, am offenen Zeitraum)
+var RAMP_DAYS = 21;
+function openOffPeriod(){ return offPeriods().filter(function(p){ return p && !p.to; })[0] || null; }
+function setSeasonRestart(v){
+  var p = openOffPeriod(); if(!p) return false;
+  if(!v) delete p.restart;
+  else if(/^\d{4}-\d{2}-\d{2}$/.test(String(v))) p.restart = String(v); else return false;
+  AppState.save(); safeCall(renderApptSettings); safeCall(renderSmartNotifs);
+  return true;
+}
+// Tage bis zum Trainingsstart (null ohne Datum oder außerhalb der Pause)
+function daysToRestart(date){
+  var p = openOffPeriod(); if(!p || !p.restart) return null;
+  var t0 = Date.parse(localDayStr(date==null ? Date.now() : +new Date(date))+'T00:00:00');
+  return Math.round((Date.parse(p.restart+'T00:00:00') - t0)/86400000);
+}
+function setSeason(mode){
+  var sch = flexSchedule(), today = localDayStr(Date.now());
+  var ps = Array.isArray(sch.offPeriods) ? sch.offPeriods : [], open = ps.filter(function(p){ return p && !p.to; })[0];
+  if(mode==='off' && !open) ps.push({from:today});
+  if(mode!=='off' && open){
+    // Pause endet gestern – heutige Termine zählen wieder; am selben Tag zurück → Zeitraum verwerfen
+    var y = localDayStr(Date.now() - 86400000);
+    if(open.from > y) ps.splice(ps.indexOf(open), 1); else open.to = y;
+  }
+  sch.offPeriods = ps;
+  if(!ps.length) delete sch.offPeriods;
+  AppState.save();
+  safeCall(renderApptSettings); safeCall(renderTodayCard); safeCall(renderWeekStrip); safeCall(renderSmartNotifs);
+  toast(mode==='off' ? 'Winterpause: Ziel '+effectiveWeekGoal().min+'–'+effectiveWeekGoal().max+'× Gym, feste Termine pausiert' : 'Saison: feste Termine wieder aktiv');
+  return true;
+}
 function localDayStr(ts){ var d = new Date(ts); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 // Termine von `from` an für `days` Tage: [{appt, d, ts, key, cancelled}]
 function appointmentOccurrences(from, days){
   var sch = flexSchedule(), out = [];
+  var paused = offPeriods().length > 0;     // W1: Termine in der Winterpause pausiert
   var base = new Date(from==null ? Date.now() : +new Date(from)); base.setHours(0,0,0,0);
   for(var k=0; k<days; k++){
     var day = new Date(base); day.setDate(base.getDate()+k);
     var wd = dayIdxOf(day.getTime()), d = localDayStr(day.getTime());
     sch.appointments.forEach(function(a){
       if(!a || (a.weekdays||[]).indexOf(wd) < 0) return;
+      if(paused && isOffDay(d)) return;
       var key = d+'|'+a.id;
       out.push({appt:a, d:d, ts:Date.parse(d+'T'+(a.time||'18:00')+':00'), key:key, cancelled:!!sch.cancelled[key]});
     });
@@ -2509,9 +2705,51 @@ function apptLogged(o){
 // Wissenschaftliche Basis: Wochenvolumen pro Muskel zählt, jede Gruppe
 // möglichst 2×/Woche (Schoenfeld 2016), 48–72 h zwischen harten Einheiten
 // derselben Gruppe; Ziel 3–4 Gym-Einheiten pro Woche.
-function flexSuggestion(date){
+// W2: In der Winterpause 1–2 Intervall-Einheiten pro Woche (Ausdauer halten,
+// Mujika & Padilla 2000: VO2max sinkt nach 2–4 Wochen ohne Reiz spürbar).
+// Nach einem Oberkörper-Training als Zusatz, an Pausentagen als eigene Einheit,
+// nie an Bein-Tagen und nicht, wenn die Beine noch deutlich ermüdet sind.
+var COND_PER_WEEK = 2, COND_KEY = 'intervals';
+var COND_KEYS = ['intervals', 'armcardio', 'run'];
+function conditioningThisWeek(now){
+  var wk = weekKeyOf(now);
+  return (AppState.activityLog||[]).filter(function(a){
+    return a && COND_KEYS.indexOf(a.activity)>=0 && a.status!=='cancelled' && weekKeyOf(activityTs(a))===wk && activityTs(a) <= now;
+  });
+}
+// V3: Ausdauerform passend zur Verletzung (Bein → Armergometer/Schwimmen, Rücken → Crosstrainer/Gehen)
+function conditioningKey(){ var reg = injuryRegion(); return reg && reg.groups.indexOf('legs')>=0 ? 'armcardio' : COND_KEY; }
+function conditioningText(){
+  var reg = injuryRegion();
+  if(reg && reg.groups.indexOf('legs')>=0) return '20–30 Min Armergometer oder Schwimmen mit Pull-Buoy (z. B. 4×4 Min zügig, 3 Min locker)';
+  if(reg && reg.axial) return '30–40 Min Crosstrainer oder zügig Gehen';
+  return '20–30 Min Intervalle auf dem Rad (z. B. 4×4 Min zügig, 3 Min locker)';
+}
+function addConditioning(r){
+  var now = r.date, inj = injuryRegion();
+  if((!isOffSeason(now) && !inj) || !flexSchedule().activities[conditioningKey()]) return r;
+  var done = conditioningThisWeek(now), today = localDayStr(now);
+  r.condWeek = done.length;
+  if(done.length >= COND_PER_WEEK || done.some(function(a){ return a.d===today; })) return r;
+  var m = r.main, th = flexSchedule().thresholds, cnt = ' ('+done.length+'/'+COND_PER_WEEK+' diese Woche)';
+  var legsFocus = function(c){ return !(inj && inj.groups.indexOf('legs')>=0) && c && (c.focus||[]).indexOf('legs')>=0; };
+  if(m && m.kind==='unit' && !legsFocus(m)){
+    m.condAfter = true;
+    m.reason = (m.reason ? m.reason+' ' : '')+'Danach: '+conditioningText()+cnt+'.';
+  } else if(m && m.kind==='done'){
+    var gymLegs = flexEvents(now).some(function(e){ return e.kind==='gym' && localDayStr(e.ts)===today && (e.load.legs||0) >= 2; });
+    if(!gymLegs) m.reason = 'Optional noch: '+conditioningText()+cnt+'.';
+  } else if(m && (m.kind==='rest' || m.kind==='mobility') && (inj && inj.groups.indexOf('legs')>=0 ? true : (r.rec.legs||0) >= th.main) && r.streak < th.restStreak){
+    r.alt = m;
+    r.main = {kind:'conditioning', key:conditioningKey(), label:activityLabel(conditioningKey()), reason:'Ausdauer halten: '+conditioningText()+cnt+'.'};
+    r.kind = 'train';
+  }
+  return r;
+}
+function flexSuggestion(date){ return addConditioning(flexSuggestionBase(date)); }
+function flexSuggestionBase(date){
   var now = date==null ? Date.now() : +new Date(date), DAY = 86400000;
-  var sch = flexSchedule(), th = sch.thresholds, goal = sch.weekGoal;
+  var sch = flexSchedule(), th = sch.thresholds, goal = effectiveWeekGoal(now);
   var ev = flexEvents(now), rec = groupRecovery(now);
   var todayK = dayKeyOf(now), yK = dayKeyOf(todayK - DAY/2);
   var evOn = function(k){ return ev.filter(function(e){ return dayKeyOf(e.ts)===k; }); };
@@ -2558,6 +2796,8 @@ function flexSuggestion(date){
     var load = unitLoad(day), focus = focusOf(load);
     if(!focus.length) focus = FLEX_GROUPS.filter(function(g){ return load[g]>=1; });
     if(!focus.length) return null;
+    var injR = injuryRegion();
+    if(injR && focus.some(function(g){ return injR.groups.indexOf(g)>=0; })) return null;   // V3: Verletzung
     var c = {kind:'unit', day:day, label:day.name, focus:focus, variant:null, light:false, noMain:false, hints:[]};
     c.minRec = Math.min.apply(null, focus.map(function(g){ return rec[g]; }));
     c.avgRec = focus.reduce(function(a, g){ return a + rec[g]; }, 0) / focus.length;
@@ -2637,6 +2877,8 @@ function manualStartCheck(day, variant, date){
   var load = unitLoad(day), focus = focusOf(load);
   if(r.todayAppts.some(function(o){ return activityLoad(o.appt.activity).legs >= 3; })) hints.push('Spieltag: Glykogen zuerst auffüllen');
   if(r.kind==='done') hints.push('Heute schon trainiert.');
+  var injM = injuryRegion();
+  if(injM && focus.some(function(g){ return injM.groups.indexOf(g)>=0; })) hints.push('Verletzung '+injM.label+': betroffene Übungen pausiert'+(injM.groups.indexOf('legs')>=0 ? ', gesunde Seite einbeinig' : '')+'.');
   else if(r.main && (r.main.kind!=='unit' || r.main.day.id!==day.id)) hints.push('Empfohlen wäre heute: '+r.main.label+'.');
   r.todayAppts.forEach(function(o){
     var L = activityLoad(o.appt.activity), hit = focus.filter(function(g){ return L[g]>=2; });
@@ -2656,7 +2898,7 @@ function renderTodayCard(){
   if(!dc && _dcBox==='dataCheckToday') _dcBox = 'dataCheckBox';
   if(!rotationUnits().length){ c.innerHTML = '<div class="c td-card">'+todayLinesHtml()+'</div>'+dc; if(dc && _dcBox==='dataCheckToday') renderDataCheck(); return; }
   var r = flexSuggestion(), m = r.main, a = r.alt;
-  var ico = icon(m.kind==='unit' ? 'dumbbell' : m.kind==='done' ? 'check' : m.kind==='appointment' ? 'ball' : m.kind==='mobility' ? 'stretch' : 'moon', 'td-ic');
+  var ico = icon(m.kind==='unit' ? 'dumbbell' : m.kind==='done' ? 'check' : m.kind==='appointment' ? 'ball' : m.kind==='mobility' ? 'stretch' : m.kind==='conditioning' ? 'bolt' : 'moon', 'td-ic');
   var bars = FLEX_GROUPS.map(function(g){
     var v = r.rec[g], col = v>=80 ? 'var(--green)' : v>=60 ? 'var(--orange)' : 'var(--accent)';
     return '<div class="td-bar"><div class="td-bar-l">'+FLEX_GROUP_LABEL[g]+' '+v+' %</div>'
@@ -2673,7 +2915,7 @@ function renderTodayCard(){
     +todayLinesHtml()
     +(a ? '<div class="td-line"><span>Alternative: <b>'+esc(a.label)+'</b>'+(a.reason ? ', '+esc(a.reason) : '')+'</span></div>' : '')
     +'<div class="td-bars">'+bars+'</div>'
-    +'<div class="td-meta">Gym diese Woche: '+r.weekGym+' · Ziel '+r.goal.min+'–'+r.goal.max+'×'
+    +'<div class="td-meta">Gym diese Woche: '+r.weekGym+' · Ziel '+r.goal.min+'–'+r.goal.max+'×'+(isOffSeason() ? ' · Winterpause' : '')
     +(r.next ? ' · Nächste Einheit: '+esc(r.next.name) : '')
     +(nextAppt ? ' · Nächster Termin: '+WEEKDAYS[dayIdxOf(nextAppt.ts)].slice(0,2)+' '+esc(nextAppt.appt.time||'')+' '+esc(nextAppt.appt.name) : '')+'</div>'
     +(voTxt ? '<div class="td-meta">Volumen offen: '+esc(voTxt)+' (bis +2 Sätze im nächsten passenden Training)</div>' : '')
@@ -2681,6 +2923,7 @@ function renderTodayCard(){
     +todayCancelHtml(r)
     +'<div class="td-actions">'
     +(m.kind==='unit' ? '<button type="button" class="btn bp td-go" id="flexStartMain" onclick="startRecommended()">Workout starten →</button>' : '')
+    +(m.kind==='conditioning' ? '<button type="button" class="btn bp td-go" id="condLog" onclick="openDaySheet(localDayStr(Date.now()),\''+(m.key||COND_KEY)+'\')">'+esc(m.label)+' eintragen</button>' : '')
     +(a && a.kind==='unit' ? '<button type="button" class="btn bo td-alt" id="flexStartAlt" onclick="startFlexAlt()">Alternative</button>' : '')
     +'</div>'
     +(r.kind!=='done' ? '<select id="flexOther" class="td-other" onchange="startFlexUnit(this.value)"><option value="">Andere Einheit starten …</option>'+others+'</select>' : '')
@@ -2690,7 +2933,7 @@ function renderTodayCard(){
 
 // C5: Icon aus dem Inline-Sprite; Hinweis-Karten bekommen SVG statt Emoji
 function icon(name, cls){ return '<svg class="ic'+(cls?' '+cls:'')+'" aria-hidden="true"><use href="#i-'+name+'"/></svg>'; }
-var NOTIF_ICON = {'😌':'moon', '📅':'calendar', '🛡️':'shield', '⏸️':'pause', '🔄':'swap', '🎯':'target', '🏆':'trophy',
+var NOTIF_ICON = {'🩹':'alert', '😌':'moon', '📅':'calendar', '🛡️':'shield', '⏸️':'pause', '🔄':'swap', '🎯':'target', '🏆':'trophy',
   '😴':'moon', '💾':'save', '⏱':'clock', '🛟':'restore', '📊':'calendar', '⚖️':'alert', '⌚':'clock'};
 
 // feat/day-sheet 3: Termine & Aktivitäten im Plan-Tab ein-/ausblenden
@@ -2791,9 +3034,9 @@ function renderWeekStrip(){
 // Tag in der Wochenleiste antippen: feste Termine bestätigen/absagen,
 // Aktivitäten eintragen und löschen. Zukünftige Tage: nur Termine absagen.
 var _daySheet = null;   // {d, key, min, rpe}
-function openDaySheet(ds){
+function openDaySheet(ds, presetKey){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(ds))) return false;
-  _daySheet = {d:ds, key:'', min:'', rpe:null};
+  _daySheet = {d:ds, key:(presetKey && flexSchedule().activities[presetKey]) ? presetKey : '', min:'', rpe:null};
   renderDaySheet();
   return true;
 }
@@ -3168,6 +3411,16 @@ function toggleApptCancelled(key){
   AppState.save(); renderApptSettings();
   safeCall(renderTodayCard);
 }
+function seasonSwitchHtml(){
+  var off = isOffSeason(), g = effectiveWeekGoal();
+  var b = function(v, label, sub, on){
+    return '<button type="button" class="season-btn'+(on?' on':'')+'" data-season="'+v+'" onclick="setSeason(\''+v+'\')">'
+      +'<b>'+label+(on?' ✓':'')+'</b><span>'+sub+'</span></button>'; };
+  return '<div class="season-row">'
+    +b('in', 'Saison', 'Fußball nach festen Terminen', !off)
+    +b('off', 'Winterpause', 'Ziel '+(off ? g.min+'–'+g.max : Math.max(flexSchedule().weekGoal.min, OFFSEASON_GOAL.min)+'–'+Math.max(flexSchedule().weekGoal.max, OFFSEASON_GOAL.max))+'× Gym + Intervalle', off)
+    +'</div>';
+}
 function renderApptSettings(){
   var c = el('apptSettings'); if(!c) return;
   var sch = flexSchedule();
@@ -3194,7 +3447,11 @@ function renderApptSettings(){
       +'<span>'+WEEKDAYS[dayIdxOf(o.ts)].slice(0,2)+' '+dt.getDate()+'.'+(dt.getMonth()+1)+'. '+esc(o.appt.time||'')+' · '+esc(o.appt.name)+'</span>'
       +'<button type="button" class="btn bg2" data-appt-cancel="'+esc(o.key)+'" onclick="toggleApptCancelled(\''+esc(o.key)+'\')" style="width:auto;padding:4px 8px;font-size:12px;margin:0">'+(o.cancelled?'findet statt':'fällt aus')+'</button></div>';
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Keine Termine in den nächsten 14 Tagen.</div>';
-  c.innerHTML = (rows || '<div style="font-size:12px;color:var(--t3)">Noch keine festen Termine.</div>')
+  c.innerHTML = seasonSwitchHtml()
+    +(isOffSeason() ? '<div class="muted season-note">Feste Termine sind in der Winterpause pausiert. Gelegentliches Training trägst du im Tagesblatt ein (Heute → Wochenleiste → Tag antippen).</div>'
+      +'<div class="ds-line season-restart"><span>Trainingsstart</span><input id="seasonRestart" class="li" type="date" value="'+esc((openOffPeriod()||{}).restart||'')+'" onchange="setSeasonRestart(this.value)"></div>'
+      +'<div class="muted season-note">Ab '+RAMP_DAYS+' Tagen vorher erinnert die App daran, das Laufen schrittweise zu steigern.</div>' : '')
+    +(rows || '<div style="font-size:12px;color:var(--t3)">Noch keine festen Termine.</div>')
     +'<button type="button" class="btn bo" onclick="addAppointment()" style="margin-top:10px;font-size:12px;padding:8px">+ Termin</button>'
     +'<div style="font-size:12px;font-weight:600;letter-spacing:1px;text-transform:uppercase;color:var(--t3);margin:14px 0 4px">Nächste 14 Tage</div>'
     +occHtml
@@ -3922,6 +4179,13 @@ function showPreWorkoutDialog(dayId, day, analysis, opts){
 
 function proceedWithWorkout(dayId, day, applyAdjustments, suggestions, opts){
   opts = opts || {};
+  // V2: Verletzung – betroffene Übungen pausieren bzw. ersetzen
+  if(day && day.type==='gym' && activeInjury()){
+    var ia = injuryAdjustDay(day);
+    if(!ia.day.ex.length){ toast('Alle Übungen von '+day.name+' belasten die verletzte Region – andere Einheit wählen'); return; }
+    day = ia.day;
+    if(ia.hints.length) opts = Object.assign({}, opts, {hints:(opts.hints||[]).concat(ia.hints)});
+  }
   // A6: Prävention bei Fußball in Kürze bzw. Schmerzpause herausnehmen
   if(isAthlete() && day && day.type==='gym'){
     var pf = filterPreventForToday(day);
@@ -5792,6 +6056,7 @@ function toggleLunaSetup(){
 // ── Helper: Deload nötig? (alle 6 Wochen oder bei Stagnation) ─────────────
 function needsDeload(){
   if(deloadActive()) return null;             // läuft bereits
+  if(activeInjury()) return null;             // V3: Verletzung verzerrt Stagnation und RIR
   var sinceDeload = mesoWeek();
   if(sinceDeload < 2) return null;            // frisch nach Deload/Planstart: Signale noch verzerrt
   // Woche 6 ist der geplante Deload, Ende Woche 5 kommt die Karte "Deload startet"
@@ -7053,6 +7318,7 @@ function renderBenchmarks(){
 function refreshDataPage(){
   safeCall(loadProfileInputs);
   safeCall(renderGoalSettings);
+  safeCall(renderInjurySettings);
   safeCall(renderApptSettings);
   safeCall(renderLoadSettings);
   safeCall(renderBenchmarks);
