@@ -204,7 +204,7 @@ export default function ({ test, todo, assert, loadApp, REPO_ROOT }) {
     assert.ok(cop && cop.timed === true, 'Copenhagen Adduction fehlt oder ist nicht timed');
   });
 
-  test('5 plan3plus1(): Zielvolumen direkter Sätze laut Spec (Brust 12, Rücken 13, Quads 7, Hams 7 …)', () => {
+  test('5 plan3plus1(): Zielvolumen direkter Sätze laut Spec (Brust 12, Rücken 13, Quads 7, Hams 6 ohne RDL …)', () => {
     const ctx = loadApp({});
     const direct = {};
     for (const d of ctx.plan3plus1().filter((x) => x.type === 'gym' && !x.optional)) {
@@ -213,7 +213,7 @@ export default function ({ test, todo, assert, loadApp, REPO_ROOT }) {
         for (const m of ctx.musclesFor(e.n)) if (m.w === 1) direct[m.m] = (direct[m.m] || 0) + n;
       }
     }
-    const soll = { brust: 12, ruecken: 13, trizeps: 6, bizeps: 5, quads: 7, hams: 7, wade: 3 };
+    const soll = { brust: 12, ruecken: 13, trizeps: 6, bizeps: 5, quads: 7, hams: 6, wade: 3 };   // fix/no-rdl: RDL 3 raus, Beinbeuger +2
     for (const [m, n] of Object.entries(soll)) assert.equal(direct[m], n, m);
     const seitlich = ctx.plan3plus1().filter((x) => !x.optional).flatMap((d) => d.ex)
       .filter((e) => /seitheb/i.test(e.n)).reduce((a, e) => a + parseInt(e.s, 10), 0);
@@ -246,7 +246,7 @@ export default function ({ test, todo, assert, loadApp, REPO_ROOT }) {
     const info = ctx.document.getElementById('planInfo').innerHTML;
     assert.match(info, /3× Gym \+ 1 optional · 2× Fußball \+ Spiel/);
     assert.match(info, /Brust <strong[^>]*>12<\/strong>/);
-    assert.match(info, /Quad\/Ham <strong[^>]*>7<\/strong>\/<strong[^>]*>7<\/strong>/);
+    assert.match(info, /Quad\/Ham <strong[^>]*>7<\/strong>\/<strong[^>]*>6<\/strong>/);
   });
 
   test('5 Adherence-Karte bietet "3+1-Plan übernehmen" an; optionaler Tag zählt nicht', () => {

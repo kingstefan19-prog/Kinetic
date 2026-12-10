@@ -1086,6 +1086,9 @@ const AppState = {
           });
         });
         if(migrated){ DB.set('plan', this.plan); log.info('Wdh-Bereiche angepasst (Isolation 12–15)'); }
+        // fix/no-rdl: ausgeschlossene Übungen (z. B. RDL) entfernen, Sätze umlegen
+        var exFix = applyExclusions(this.plan);
+        if(exFix.length){ DB.set('plan', this.plan); log.info('Ausgeschlossene Übungen entfernt', exFix); }
         // B6: Notiz "Teilwdh nach Muskelversagen" bei Wadenheben stehend streichen
         var calfFix = false;
         this.plan.forEach(function(day){
@@ -1213,8 +1216,8 @@ function defaultPlan(){
         {n:'Beinpresse',                    s:'3×10–12', note:'⚠️ MODERAT – Fr Fußball! · Füße schulterbreit · RIR 3 · kein Versagen'},
         {n:'Beinstrecker',                  s:'3×12–15', note:'Quad-Isolation · 3 Sek exzentrisch · 2 Sek Kontraktion oben · RIR 2'},
         // HAMSTRING/BEINBIZEPS
-        {n:'Rumänisches Kreuzheben (LH)',   s:'4×8–10',  note:'Hüfte hinten · Rücken GERADE · 3 Sek negativ · Hantel nah am Körper · RIR 2'},
-        {n:'Beinbeuger (Maschine liegend)', s:'3×10–12', note:'Beinbizeps · volle ROM · 2 Sek Kontraktion oben festhalten · RIR 2'},
+        // fix/no-rdl: kein Rumänisches Kreuzheben – Sätze auf den Beinbeuger (+2)
+        {n:'Beinbeuger (Maschine liegend)', s:'5×10–12', note:'Beinbizeps · volle ROM · 2 Sek Kontraktion oben festhalten · RIR 2 · +2 aus RDL'},
         // ADDUKTOREN (Innenseite – Fußball & Kniestabilität)
         {n:'Adduktionsmaschine (sitzend)',  s:'3×12–15', note:'Oberschenkelinnenseite · kontrolliert zusammendrücken · kein Schwung · aufrecht sitzen'},
         // ABDUKTOREN (Außenseite – Hüftstabilität)
@@ -1325,11 +1328,10 @@ function plan3plus1(){
     {id:'tue', type:'soccer', name:'Fußball Training', sub:'⚽ Training · kein Gym · +50g KH', ex:[]},
     {id:'wed', type:'gym', name:'Lower', sub:'Quad · Hamstring · Adduktoren · Wade · 48 h vor Freitag', ex:[
       {n:'Kniebeuge (LH)',               s:'3×5-8',   note:'RIR 2 · kein Versagen'},
-      {n:'Rumänisches Kreuzheben (LH)',  s:'3×8-10',  note:'RIR 2-3'},
       {n:'Beinpresse',                   s:'2×10-12', note:'RIR 3'},
       {n:'Beinstrecker',                 s:'2×12-15', note:'RIR 2'},
       {n:'Nordic Curl (Beinbizeps)',     s:'2×4-6',   note:'Langsam absenken · Start mit Teil-ROM'},
-      {n:'Beinbeuger (Maschine liegend)',s:'2×10-12', note:'RIR 2'},
+      {n:'Beinbeuger (Maschine liegend)',s:'4×10-12', note:'RIR 2 · +2 aus RDL'},   // fix/no-rdl: RDL entfernt, Sätze umgelegt
       {n:'Copenhagen Adduction',         s:'2×20-30s', note:'Pro Seite', timed:true},
       {n:'Abduktionsmaschine (sitzend)', s:'2×12-15', note:'RIR 2'},
       {n:'Wadenheben stehend',           s:'3×10-15', note:'RIR 2 · tiefer Stretch'}
@@ -3259,7 +3261,7 @@ const VOLUME_LM={
   bizeps:      {mev:8,  mav:12, mrv:20},
   trizeps:     {mev:6,  mav:12, mrv:18},
   quads:       {mev:8,  mav:14, mrv:20},
-  hams:        {mev:4,  mav:12, mrv:18},  // RP: MEV 2–4 (RDL/Beinbeuger + Fußball-Sprints)
+  hams:        {mev:4,  mav:12, mrv:18},  // RP: MEV 2–4 (Beinbeuger/Nordic + Fußball-Sprints)
   adduktoren:  {mev:4,  mav:8,  mrv:14},  // Fußball belastet zusätzlich
   abduktoren:  {mev:4,  mav:8,  mrv:14},
   wade:        {mev:6,  mav:10, mrv:16},  // Fußball belastet zusätzlich
@@ -4161,7 +4163,7 @@ function renderWorkout(){
       <button type="button" class="btn bg2" data-diff="-1">↓ Leichter</button>
       <button type="button" class="btn bg2" data-diff="+1">↑ Schwerer</button>
       <select id="varSel">
-        ${fam.variants.map(v=>`<option value="${esc(v.n)}|${esc(v.s)}" ${v.n===cur.n?'selected':''}>L${v.lvl} · ${esc(v.n)}</option>`).join('')}
+        ${fam.variants.filter(v=>!isExcludedEx(v.n)||v.n===cur.n).map(v=>`<option value="${esc(v.n)}|${esc(v.s)}" ${v.n===cur.n?'selected':''}>L${v.lvl} · ${esc(v.n)}</option>`).join('')}
       </select>
     </div>`:'';
 
@@ -6451,7 +6453,7 @@ function changeVariantBy(delta){
   const s=AppState.activeSession; if(!s) return;
   const cur=s.exercises[s.currentIdx]; if(!cur) return;
   const fam=findFamilyFor(cur.n); if(!fam){ toast('Keine Varianten verfügbar'); return; }
-  const sorted=fam.variants.slice().sort((a,b)=>a.lvl-b.lvl);
+  const sorted=fam.variants.filter(v=>!isExcludedEx(v.n)).sort((a,b)=>a.lvl-b.lvl);
   const lvl=(fam.variants.find(v=>v.n.toLowerCase()===cur.n.toLowerCase()))||{lvl:3};
   const targetLvl=lvl.lvl+delta;
   let next=null;
@@ -6576,7 +6578,7 @@ function familyAlternatives(exName, exclude){
   var seen = {}, out = [];
   fam.variants.forEach(function(v){
     var k = v.n.toLowerCase();
-    if(skip[k] || seen[k]) return;
+    if(skip[k] || seen[k] || isExcludedEx(v.n)) return;
     seen[k] = 1;
     out.push({n:v.n, s:String(v.s).replace(/–/g, '-'), timed:!!v.timed});
   });
@@ -6665,15 +6667,7 @@ function permanentReplaceSuggestion(){
       if(n < REPLACE_AFTER_DISLIKES || (declined[e.n] && n <= declined[e.n])) return false;
       var names = day.ex.map(function(x){ return x.n; });
       var options = familyAlternatives(e.n, names).slice(0, 4);
-      // Entfernen: Sätze auf die passende Übung desselben Tags (gleicher Primärmuskel, Dehnung zuerst)
-      var target = null;
-      primaryMuscles(e.n).some(function(m){
-        var stretch = STRETCH_RE[m];
-        var c = day.ex.filter(function(x){ return x.n!==e.n && !x.timed && !/\d+s/.test(x.s||'') && !/nordic/i.test(x.n) && primaryMuscles(x.n).indexOf(m)>=0; })
-          .sort(function(a, b){ return ((stretch && stretch.test(b.n)) ? 1 : 0) - ((stretch && stretch.test(a.n)) ? 1 : 0); })[0];
-        if(c) target = {n:c.n, muscle:m};
-        return !!c;
-      });
+      var target = redistributeTarget(day, e.n);
       if(!options.length && !target) return false;
       found = {ex:e.n, dayIdx:dIdx, dayName:day.name, count:n, options:options, target:target};
       return true;
@@ -6708,16 +6702,7 @@ function applyPermanentReplace(sg, opt){
   if(typeof snapshotState==='function') snapshotState('pre-replace');
   var old = day.ex[i], rng = parseRepRange(old.s), oldSets = rng ? rng.sets : 3;
   if(opt.remove){
-    day.ex.splice(i, 1);
-    var t = day.ex.find(function(e){ return e.n===sg.target.n; });
-    if(t){
-      var tr = parseRepRange(t.s), tSets = tr ? tr.sets : 3, m = sg.target.muscle;
-      // gleiche Grenzen wie in der Session: +2 Sätze, 10 gewichtete Sätze pro Muskel
-      var used = day.ex.reduce(function(a, e){ var r = parseRepRange(e.s); return a + (r ? r.sets : 0) * muscleWeight(e.n, m); }, 0);
-      var add = Math.max(0, Math.min(SKIP_MAX_ADD, oldSets, Math.floor((SKIP_MAX_MUSCLE_SESSION - used) / (muscleWeight(t.n, m)||1) + 1e-9)));
-      t.s = withSetCount(t.s, tSets + add);
-      t.note = ((t.note ? t.note+' · ' : '') + '+'+add+' aus '+exShortName(sg.ex)).trim();
-    }
+    removeAndRedistribute(day, sg.ex, sg.target);
   } else {
     var nr = parseRepRange(opt.s);
     day.ex[i] = {n:opt.n, s:nr ? withSetCount(opt.s, oldSets) : opt.s, note:'Ersetzt '+exShortName(sg.ex), timed:opt.timed||undefined};
@@ -6727,6 +6712,75 @@ function applyPermanentReplace(sg, opt){
   safeCall(refreshDash);
   return true;
 }
+// Entfernen: Sätze auf die passende Übung desselben Tags (gleicher Primärmuskel,
+// Dehnung zuerst, nie Nordic, keine Zeitübung, keine ausgeschlossene Übung)
+function redistributeTarget(day, exName){
+  var target = null;
+  primaryMuscles(exName).some(function(m){
+    var stretch = STRETCH_RE[m];
+    var c = (day.ex||[]).filter(function(x){ return x.n!==exName && !x.timed && !/\d+s/.test(x.s||'') && !/nordic/i.test(x.n)
+        && !isExcludedEx(x.n) && primaryMuscles(x.n).indexOf(m)>=0; })
+      .sort(function(a, b){ return ((stretch && stretch.test(b.n)) ? 1 : 0) - ((stretch && stretch.test(a.n)) ? 1 : 0); })[0];
+    if(c) target = {n:c.n, muscle:m};
+    return !!c;
+  });
+  return target;
+}
+// Übung aus einem Plan-Tag entfernen und ihre Sätze umlegen – gleiche Grenzen
+// wie in der Session: höchstens +2 Sätze, höchstens 10 gewichtete Sätze pro Muskel
+function removeAndRedistribute(day, exName, target){
+  var i = (day.ex||[]).findIndex(function(e){ return e.n===exName; }); if(i<0) return null;
+  var rng = parseRepRange(day.ex[i].s), oldSets = rng ? rng.sets : 3;
+  day.ex.splice(i, 1);
+  var t = target && day.ex.find(function(e){ return e.n===target.n; });
+  if(!t) return {removed:exName, target:null, add:0};
+  var tr = parseRepRange(t.s), tSets = tr ? tr.sets : 3, m = target.muscle;
+  var used = day.ex.reduce(function(a, e){ var r = parseRepRange(e.s); return a + (r ? r.sets : 0) * muscleWeight(e.n, m); }, 0);
+  var add = Math.max(0, Math.min(SKIP_MAX_ADD, oldSets, Math.floor((SKIP_MAX_MUSCLE_SESSION - used) / (muscleWeight(t.n, m)||1) + 1e-9)));
+  t.s = withSetCount(t.s, tSets + add);
+  if(add) t.note = ((t.note ? t.note+' · ' : '') + '+'+add+' aus '+exShortName(exName)).trim();
+  return {removed:exName, target:t.n, add:add};
+}
+
+// ── Übungen, die du nicht machst (fix/no-rdl) ────────────────────────────
+// Optionale Liste AppState.user.excludedEx; fehlt sie, gilt EXCLUDED_DEFAULT
+// (Rumänisches Kreuzheben). Die App schlägt diese Übungen nirgends vor
+// (Ersatz, Varianten, Plan-Generator). Stehen sie im Plan, werden sie entfernt
+// und die Sätze wie bei "Entfernen und verteilen" umgelegt. Historie und PRs bleiben.
+var EXCLUDED_DEFAULT = ['Rumänisches Kreuzheben (LH)', 'Rumänisches KH (KH)'];
+function excludedExercises(){
+  var u = AppState.user || {};
+  return Array.isArray(u.excludedEx) ? u.excludedEx : EXCLUDED_DEFAULT;
+}
+function isExcludedEx(exName){
+  var k = String(exName||'').toLowerCase().trim();
+  return !!k && excludedExercises().some(function(x){ return String(x).toLowerCase().trim()===k; });
+}
+// Ausgeschlossene Übungen aus einem Plan entfernen; gibt die Änderungen zurück
+function applyExclusions(plan){
+  var changes = [];
+  (plan||[]).forEach(function(day){
+    if(!day || day.type!=='gym' || !Array.isArray(day.ex)) return;
+    day.ex.filter(function(e){ return e && isExcludedEx(e.n); }).map(function(e){ return e.n; }).forEach(function(n){
+      var target = redistributeTarget(day, n);
+      if(!target){
+        // kein passendes Ziel am Tag: durch die erste erlaubte Alternative der Familie ersetzen
+        var alt = familyAlternatives(n, day.ex.map(function(x){ return x.n; }))[0];
+        var i = day.ex.findIndex(function(e){ return e.n===n; }), r = parseRepRange(day.ex[i].s);
+        if(alt){
+          day.ex[i] = {n:alt.n, s:parseRepRange(alt.s) ? withSetCount(alt.s, r ? r.sets : 3) : alt.s, note:'Ersetzt '+exShortName(n), timed:alt.timed||undefined};
+          changes.push({day:day.name, removed:n, replacedBy:alt.n});
+          return;
+        }
+      }
+      var res = removeAndRedistribute(day, n, target);
+      if(res) changes.push({day:day.name, removed:n, target:res.target, add:res.add});
+    });
+    if(changes.length) day.sub = planDaySub(day);
+  });
+  return changes;
+}
+
 function declinePermanentReplace(){
   var sg = permanentReplaceSuggestion(); if(!sg) return;
   var d = DB.get('replaceDeclined', {}) || {};
@@ -7069,7 +7123,7 @@ function applyBackupState(s){
   delete AppState.user.ffmi; // B4: alter gespeicherter FFMI wird verworfen, Anzeige rechnet neu
   if(s.streak!==undefined) AppState.streak=s.streak;
   if(s.lastStreakDate!==undefined) AppState.lastStreakDate=s.lastStreakDate;
-  if(Array.isArray(s.plan)&&s.plan.length) AppState.plan=s.plan;
+  if(Array.isArray(s.plan)&&s.plan.length){ AppState.plan=s.plan; applyExclusions(AppState.plan); }
   if(Array.isArray(s.history)) AppState.history=s.history;
   AppState.prs=recomputePRs(AppState.history); // E1RM-basiert neu berechnen
   if(Array.isArray(s.weightLog)) AppState.weightLog=s.weightLog;
@@ -7581,6 +7635,7 @@ function generatePlan(){
     AppState.user.kcalTarget=Math.round(bmr*1.55-500);
   }
   var plan=buildOnboardingPlan(obState);
+  applyExclusions(plan);            // fix/no-rdl: keine ausgeschlossenen Übungen im neuen Plan
   AppState.plan=plan; DB.set('plan',plan); DB.set('planVersion',PLAN_VERSION); DB.set('planSource','custom'); mesoRestart(); AppState.save();
   // Render result
   var gn={recomp:'Recomp',bulk:'Muskelaufbau',cut:'Definition',strength:'Kraft',athlete:'Athletisch'};

@@ -4,10 +4,22 @@ export const title = 'Überspringen · Umverteilung auf denselben Muskel';
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const RDL = 'Rumänisches Kreuzheben (LH)';
 
+// fix/no-rdl: RDL steht nicht mehr in plan3plus1(). Die Überspringen-Mechanik wird
+// weiter am Beispiel RDL geprüft – mit einem Nutzer, der RDL macht (excludedEx: [])
+// und dem alten Lower-Tag (RDL 3×8-10, Beinbeuger 2×10-12).
+function legacy3plus1(loadApp) {
+  const p = plain(loadApp({}).plan3plus1());
+  const wed = p.find((d) => d.id === 'wed');
+  wed.ex.splice(1, 0, { n: 'Rumänisches Kreuzheben (LH)', s: '3×8-10', note: 'RIR 2-3' });
+  const bb = wed.ex.find((e) => e.n === 'Beinbeuger (Maschine liegend)'); bb.s = '2×10-12'; bb.note = 'RIR 2';
+  return p;
+}
+const RDL_USER = { excludedEx: [] };
+
 // Lower aus plan3plus1 am Mittwoch starten, aktuelle Übung = name
 function lowerAt(loadApp, name, extra = {}, now = '2026-10-28T08:00:00Z') {
-  const PLAN = plain(loadApp({}).plan3plus1());
-  const c = loadApp({ plan: PLAN, history: [], ...extra }, { now });
+  const PLAN = legacy3plus1(loadApp);
+  const c = loadApp({ user: RDL_USER, plan: PLAN, history: [], ...extra }, { now });
   c.startWorkout('wed');
   const s = c.AppState.activeSession;
   if (name) s.currentIdx = s.exercises.findIndex((e) => e.n === name);
@@ -57,10 +69,10 @@ export default function ({ test, assert, loadApp }) {
   });
 
   test('2 Ohne passende Übung: Volumen offen → nächstes Training der Woche mit gleichem Muskel +2, nicht in der Folgewoche', () => {
-    const PLAN = plain(loadApp({}).plan3plus1());
+    const PLAN = legacy3plus1(loadApp);
     const SK = 'Seitheben (Kabel)';
     // Mo Upper A: Seitheben (Kabel) ist dort die einzige Schulterübung
-    const c = loadApp({ plan: plain(PLAN), history: [] }, { now: '2026-10-26T16:00:00Z' });
+    const c = loadApp({ user: RDL_USER, plan: plain(PLAN), history: [] }, { now: '2026-10-26T16:00:00Z' });
     c.startWorkout('mon');
     let s = c.AppState.activeSession;
     const before = plain(s.exercises.map((e) => [e.n, e.sets.length]));
@@ -98,8 +110,8 @@ export default function ({ test, assert, loadApp }) {
     const day = { id: 'wed', type: 'gym', name: 'Lower', ex: [
       { n: RDL, s: '4×8-10' }, { n: 'Beinbeuger (Maschine liegend)', s: '3×10-12' },
       { n: 'Beinbeuger (Maschine sitzend)', s: '3×10-12' }, { n: 'Hip Thrust (LH)', s: '3×8-12' }] };
-    const PLAN = plain(loadApp({}).plan3plus1()).map((d) => (d.id === 'wed' ? day : d));
-    const c = loadApp({ plan: PLAN, history: [] }, { now: '2026-10-28T08:00:00Z' });
+    const PLAN = legacy3plus1(loadApp).map((d) => (d.id === 'wed' ? day : d));
+    const c = loadApp({ user: RDL_USER, plan: PLAN, history: [] }, { now: '2026-10-28T08:00:00Z' });
     c.startWorkout('wed');
     const s = c.AppState.activeSession;
     c.skipExercise(0, 'dislike');
@@ -108,7 +120,7 @@ export default function ({ test, assert, loadApp }) {
     assert.equal(setsOf(s, 'Beinbeuger (Maschine liegend)'), 3, 'Grenze 10 erreicht');
     assert.deepEqual(plain(s.volOpen), { hams: 2 });
     // jede Übung des 3+1-Lower einzeln überspringen: nie über 10
-    for (const name of plain(loadApp({}).plan3plus1()).find((d) => d.id === 'wed').ex.map((e) => e.n)) {
+    for (const name of legacy3plus1(loadApp).find((d) => d.id === 'wed').ex.map((e) => e.n)) {
       for (const reason of ['dislike', 'busy']) {
         const { c: c2, s: s2 } = lowerAt(loadApp, name);
         c2.skipExercise(s2.currentIdx, reason);
@@ -190,8 +202,8 @@ export default function ({ test, assert, loadApp }) {
   // ── 5 Dauerhaft ersetzen ──
   // Lower mit RDL "Mag ich nicht" an den Mittwochen dates (über die App selbst)
   function dislikedRdl(dates) {
-    const PLAN = plain(loadApp({}).plan3plus1());
-    const c = loadApp({ plan: PLAN, history: [], prs: { [RDL]: 120 } }, { now: `${dates[0]}T16:00:00Z` });
+    const PLAN = legacy3plus1(loadApp);
+    const c = loadApp({ user: RDL_USER, plan: PLAN, history: [], prs: { [RDL]: 120 } }, { now: `${dates[0]}T16:00:00Z` });
     for (const d of dates) {
       c.__harness.setNow(`${d}T16:00:00Z`);
       c.startWorkout('wed');

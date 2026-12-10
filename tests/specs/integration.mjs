@@ -201,7 +201,9 @@ export default function ({ test, assert, loadApp, loadFixture }) {
   test('7 Fixture: synthetisch, plan3plus1, 10 Wochen, Woche 7 ohne Upper A', () => {
     const fx = loadFixture(FX);
     assert.equal(fx._fixture.synthetic, true);
-    assert.deepEqual(plain(fx.state.plan), plain(loadApp({}).plan3plus1()));
+    // fix/no-rdl: das Fixture enthält den alten Plan mit RDL; nach dem Laden ist er gleich plan3plus1()
+    assert.ok(fx.state.plan.some((d) => (d.ex || []).some((e) => /Rumänisches/.test(e.n))), 'Fixture mit altem Plan');
+    assert.deepEqual(plain(loadApp(fx.state, { now: fx._fixture.now }).AppState.plan), plain(loadApp({}).plan3plus1()));
     const days = fx.state.history.map((x) => new Date(x.ts).toISOString().slice(0, 10) + ' ' + x.dayName);
     assert.equal(fx.state.history.length, 30, '10 × 3 − 1 ausgefallene + 1 alte Seitheben-Session');
     assert.ok(!days.includes('2026-09-28 Upper A'), 'Woche 7: Upper A fällt aus');
