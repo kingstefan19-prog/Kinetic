@@ -268,6 +268,12 @@ body{background:var(--bg);color:var(--t1);font-family:var(--f);font-size:15px;li
 .td-go{flex:2}.td-alt{flex:1;font-size:13px}
 .td-other{margin-top:8px;width:100%;min-height:44px;padding:8px;background:var(--card2);border:1px solid var(--border);border-radius:6px;color:var(--t2);font-size:13px}
 .td-check{border:1px solid var(--orange)}
+.season-row{display:flex;gap:var(--s2);margin-bottom:var(--s3)}
+.season-btn{flex:1;min-height:56px;padding:var(--s2) var(--s3);border-radius:10px;text-align:left;font-family:var(--f);border:1.5px solid var(--border2);background:var(--card2);color:var(--t1);cursor:pointer}
+.season-btn b{display:block;font-size:14px}
+.season-btn span{display:block;font-size:12px;color:var(--t2);margin-top:2px}
+.season-btn.on{border-color:var(--accent-fill);background:rgba(211,47,47,.12)}
+.season-note{margin-bottom:var(--s3)}
 .plan-appt-note{margin:-2px 2px 12px}
 .td-cancel{margin-top:10px;min-height:44px;font-size:13px}
 .td-check>.btn{margin:10px 0 0;font-size:13px;min-height:44px}
@@ -2270,16 +2276,47 @@ function flexSchedule(){
   s.weekGoal = Object.assign({}, FLEX_DEFAULTS.weekGoal, s.weekGoal||{});
   return s;
 }
+// ── Saison (feat/season-injury W1) ──
+// schedule.offPeriods = [{from:'YYYY-MM-DD', to?:'YYYY-MM-DD'}] ist optional;
+// ein offener Zeitraum (ohne to) = Winterpause. Feste Termine im Zeitraum sind
+// pausiert (Training nur gelegentlich → im Tagesblatt eintragen), vorher und
+// nachher zählen sie normal. Wochenziel Gym in der Pause mindestens 4–5.
+var OFFSEASON_GOAL = {min:4, max:5};
+function offPeriods(){ var s = AppState.schedule; return (s && Array.isArray(s.offPeriods)) ? s.offPeriods : []; }
+function isOffDay(d){ return offPeriods().some(function(p){ return p && p.from && d >= p.from && (!p.to || d <= p.to); }); }
+function isOffSeason(date){ return isOffDay(localDayStr(date==null ? Date.now() : +new Date(date))); }
+function effectiveWeekGoal(date){
+  var g = flexSchedule().weekGoal;
+  return isOffSeason(date) ? {min:Math.max(g.min, OFFSEASON_GOAL.min), max:Math.max(g.max, OFFSEASON_GOAL.max)} : {min:g.min, max:g.max};
+}
+function setSeason(mode){
+  var sch = flexSchedule(), today = localDayStr(Date.now());
+  var ps = Array.isArray(sch.offPeriods) ? sch.offPeriods : [], open = ps.filter(function(p){ return p && !p.to; })[0];
+  if(mode==='off' && !open) ps.push({from:today});
+  if(mode!=='off' && open){
+    // Pause endet gestern – heutige Termine zählen wieder; am selben Tag zurück → Zeitraum verwerfen
+    var y = localDayStr(Date.now() - 86400000);
+    if(open.from > y) ps.splice(ps.indexOf(open), 1); else open.to = y;
+  }
+  sch.offPeriods = ps;
+  if(!ps.length) delete sch.offPeriods;
+  AppState.save();
+  safeCall(renderApptSettings); safeCall(renderTodayCard); safeCall(renderWeekStrip); safeCall(renderSmartNotifs);
+  toast(mode==='off' ? 'Winterpause: Ziel '+effectiveWeekGoal().min+'–'+effectiveWeekGoal().max+'× Gym, feste Termine pausiert' : 'Saison: feste Termine wieder aktiv');
+  return true;
+}
 function localDayStr(ts){ var d = new Date(ts); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 // Termine von `from` an für `days` Tage: [{appt, d, ts, key, cancelled}]
 function appointmentOccurrences(from, days){
   var sch = flexSchedule(), out = [];
+  var paused = offPeriods().length > 0;     // W1: Termine in der Winterpause pausiert
   var base = new Date(from==null ? Date.now() : +new Date(from)); base.setHours(0,0,0,0);
   for(var k=0; k<days; k++){
     var day = new Date(base); day.setDate(base.getDate()+k);
     var wd = dayIdxOf(day.getTime()), d = localDayStr(day.getTime());
     sch.appointments.forEach(function(a){
       if(!a || (a.weekdays||[]).indexOf(wd) < 0) return;
+      if(paused && isOffDay(d)) return;
       var key = d+'|'+a.id;
       out.push({appt:a, d:d, ts:Date.parse(d+'T'+(a.time||'18:00')+':00'), key:key, cancelled:!!sch.cancelled[key]});
     });
@@ -2511,7 +2548,7 @@ function apptLogged(o){
 // derselben Gruppe; Ziel 3–4 Gym-Einheiten pro Woche.
 function flexSuggestion(date){
   var now = date==null ? Date.now() : +new Date(date), DAY = 86400000;
-  var sch = flexSchedule(), th = sch.thresholds, goal = sch.weekGoal;
+  var sch = flexSchedule(), th = sch.thresholds, goal = effectiveWeekGoal(now);
   var ev = flexEvents(now), rec = groupRecovery(now);
   var todayK = dayKeyOf(now), yK = dayKeyOf(todayK - DAY/2);
   var evOn = function(k){ return ev.filter(function(e){ return dayKeyOf(e.ts)===k; }); };
@@ -2673,7 +2710,7 @@ function renderTodayCard(){
     +todayLinesHtml()
     +(a ? '<div class="td-line"><span>Alternative: <b>'+esc(a.label)+'</b>'+(a.reason ? ', '+esc(a.reason) : '')+'</span></div>' : '')
     +'<div class="td-bars">'+bars+'</div>'
-    +'<div class="td-meta">Gym diese Woche: '+r.weekGym+' · Ziel '+r.goal.min+'–'+r.goal.max+'×'
+    +'<div class="td-meta">Gym diese Woche: '+r.weekGym+' · Ziel '+r.goal.min+'–'+r.goal.max+'×'+(isOffSeason() ? ' · Winterpause' : '')
     +(r.next ? ' · Nächste Einheit: '+esc(r.next.name) : '')
     +(nextAppt ? ' · Nächster Termin: '+WEEKDAYS[dayIdxOf(nextAppt.ts)].slice(0,2)+' '+esc(nextAppt.appt.time||'')+' '+esc(nextAppt.appt.name) : '')+'</div>'
     +(voTxt ? '<div class="td-meta">Volumen offen: '+esc(voTxt)+' (bis +2 Sätze im nächsten passenden Training)</div>' : '')
@@ -3168,6 +3205,16 @@ function toggleApptCancelled(key){
   AppState.save(); renderApptSettings();
   safeCall(renderTodayCard);
 }
+function seasonSwitchHtml(){
+  var off = isOffSeason(), g = effectiveWeekGoal();
+  var b = function(v, label, sub, on){
+    return '<button type="button" class="season-btn'+(on?' on':'')+'" data-season="'+v+'" onclick="setSeason(\''+v+'\')">'
+      +'<b>'+label+(on?' ✓':'')+'</b><span>'+sub+'</span></button>'; };
+  return '<div class="season-row">'
+    +b('in', 'Saison', 'Fußball nach festen Terminen', !off)
+    +b('off', 'Winterpause', 'Ziel '+(off ? g.min+'–'+g.max : Math.max(flexSchedule().weekGoal.min, OFFSEASON_GOAL.min)+'–'+Math.max(flexSchedule().weekGoal.max, OFFSEASON_GOAL.max))+'× Gym + Intervalle', off)
+    +'</div>';
+}
 function renderApptSettings(){
   var c = el('apptSettings'); if(!c) return;
   var sch = flexSchedule();
@@ -3194,7 +3241,9 @@ function renderApptSettings(){
       +'<span>'+WEEKDAYS[dayIdxOf(o.ts)].slice(0,2)+' '+dt.getDate()+'.'+(dt.getMonth()+1)+'. '+esc(o.appt.time||'')+' · '+esc(o.appt.name)+'</span>'
       +'<button type="button" class="btn bg2" data-appt-cancel="'+esc(o.key)+'" onclick="toggleApptCancelled(\''+esc(o.key)+'\')" style="width:auto;padding:4px 8px;font-size:12px;margin:0">'+(o.cancelled?'findet statt':'fällt aus')+'</button></div>';
   }).join('') : '<div style="font-size:12px;color:var(--t3)">Keine Termine in den nächsten 14 Tagen.</div>';
-  c.innerHTML = (rows || '<div style="font-size:12px;color:var(--t3)">Noch keine festen Termine.</div>')
+  c.innerHTML = seasonSwitchHtml()
+    +(isOffSeason() ? '<div class="muted season-note">Feste Termine sind in der Winterpause pausiert. Gelegentliches Training trägst du im Tagesblatt ein (Heute → Wochenleiste → Tag antippen).</div>' : '')
+    +(rows || '<div style="font-size:12px;color:var(--t3)">Noch keine festen Termine.</div>')
     +'<button type="button" class="btn bo" onclick="addAppointment()" style="margin-top:10px;font-size:12px;padding:8px">+ Termin</button>'
     +'<div style="font-size:12px;font-weight:600;letter-spacing:1px;text-transform:uppercase;color:var(--t3);margin:14px 0 4px">Nächste 14 Tage</div>'
     +occHtml
