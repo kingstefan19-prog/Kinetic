@@ -151,4 +151,38 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     assert.equal(c.clearInjury(), false);
     assert.equal(c.setInjury('kopf'), false);
   });
+
+  test('V2 Workout: Bein links → beidbeinig pausiert, gesunde Seite einbeinig; Oberkörper unverändert', () => {
+    const c = app({ user: { injury: { region: 'leg_l', since: '2026-12-07' } } });
+    c.startWorkout('wed', { fromRec: true });
+    const s = c.AppState.activeSession;
+    const names = s.exercises.map((e) => e.n);
+    assert.deepEqual(plain(names), ['Beinpresse einbeinig (gesunde Seite)', 'Beinstrecker einbeinig (gesunde Seite)', 'Beinbeuger einbeinig (gesunde Seite)']);
+    assert.match(s.hints.join(' '), /Verletzung Bein links: Kniebeuge, Nordic Curl, Copenhagen Adduction, Abduktionsmaschine, Wadenheben stehend pausiert/);
+    assert.equal(c.musclesFor('Beinstrecker einbeinig (gesunde Seite)')[0].m, 'quads', 'Muskel-Zuordnung greift');
+    const plan = c.AppState.plan.find((d) => d.id === 'wed');
+    assert.ok(plan.ex.some((e) => e.n === 'Kniebeuge (LH)'), 'Plan selbst bleibt unverändert');
+    c.AppState.activeSession = null;
+    c.startWorkout('mon', { fromRec: true });
+    assert.equal(c.AppState.activeSession.exercises.length, plain(c.AppState.plan.find((d) => d.id === 'mon').ex).length, 'Upper A komplett');
+  });
+
+  test('V2 Workout: Arm/Schulter pausiert Druck/Zug; Rücken ersetzt Langhantel durch Geräte', () => {
+    const a = app({ user: { injury: { region: 'arm_r', since: '2026-12-07' } } });
+    a.startWorkout('wed', { fromRec: true });
+    assert.ok(a.AppState.activeSession.exercises.some((e) => e.n === 'Kniebeuge (LH)'), 'Beine normal');
+    a.AppState.activeSession = null;
+    a.startWorkout('mon', { fromRec: true });
+    const up = a.AppState.activeSession;
+    assert.ok(!up || up.exercises.every((e) => !a.injuryBlocks(e.n)), 'kein Druck/Zug');
+    const b = app({ user: { injury: { region: 'back', since: '2026-12-07' } } });
+    b.startWorkout('mon', { fromRec: true });
+    const n1 = b.AppState.activeSession.exercises.map((e) => e.n);
+    assert.ok(n1.includes('Seilzugrudern (eng)') && !n1.includes('Rudern (LH Untergriff)'), 'Rudern LH → Seilzug');
+    assert.ok(n1.includes('Bankdrücken (LH)'), 'liegend: bleibt');
+    b.AppState.activeSession = null;
+    b.startWorkout('wed', { fromRec: true });
+    const n2 = b.AppState.activeSession.exercises.map((e) => e.n);
+    assert.ok(!n2.includes('Kniebeuge (LH)') && n2.filter((x) => x === 'Beinpresse').length === 1, 'Kniebeuge raus, Beinpresse nicht doppelt');
+  });
 }

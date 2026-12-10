@@ -1924,6 +1924,52 @@ function renderInjurySettings(){
     +'<div class="muted inj-note">Keine Diagnose: Bei einer echten Verletzung gilt, was Arzt oder Physio sagen. Nach der Freigabe „Wieder fit“ tippen.</div>';
 }
 
+// V2: Einheit für die Verletzung anpassen (Plan bleibt unverändert).
+// Bein: beidbeinige Übungen pausiert; Beinstrecker/Beinbeuger/Beinpresse
+// einbeinig mit der gesunden Seite (eigene Namen, damit Historie und
+// Startgewichte der beidbeinigen Übungen nicht verfälscht werden).
+// Arm/Schulter: Druck- und Zugübungen pausiert. Rücken: Langhantel-Übungen
+// mit Last auf der Wirbelsäule durch Geräte ersetzt.
+var INJURY_SINGLE_LEG = [[/beinstrecker|leg extension/i, 'Beinstrecker einbeinig (gesunde Seite)'],
+  [/beinbeuger|leg curl/i, 'Beinbeuger einbeinig (gesunde Seite)'], [/beinpresse|leg press/i, 'Beinpresse einbeinig (gesunde Seite)']];
+var INJURY_AXIAL = [[/kniebeuge \(lh\)|front squat|back squat|good ?morning/i, 'Beinpresse'],
+  [/kreuzheb|deadlift|hyperext/i, 'Beinbeuger (Maschine sitzend)'],
+  [/rudern \(lh|pendlay|t-?bar/i, 'Seilzugrudern (eng)'],
+  [/schulterdrücken \(lh|military|overhead press/i, 'Schulterdrücken (Maschine)']];
+function injuryGroupsOf(exName){
+  var g = {};
+  primaryMuscles(exName).forEach(function(m){ if(FLEX_GROUP_OF[m]) g[FLEX_GROUP_OF[m]] = 1; });
+  return Object.keys(g);
+}
+function injuryBlocks(exName, reg){
+  reg = reg || injuryRegion(); if(!reg || !reg.groups.length) return false;
+  return injuryGroupsOf(exName).some(function(g){ return reg.groups.indexOf(g) >= 0; });
+}
+function injuryAdjustDay(day){
+  var reg = injuryRegion();
+  if(!reg || !day || day.type!=='gym') return {day:day, hints:[], paused:[], swapped:[]};
+  var names = {}, out = [], paused = [], swapped = [];
+  (day.ex||[]).forEach(function(e){ names[e.n] = 1; });
+  (day.ex||[]).forEach(function(e){
+    var repl = null;
+    if(reg.axial){
+      INJURY_AXIAL.some(function(r){ if(r[0].test(e.n)){ repl = r[1]; return true; } return false; });
+      if(!repl){ out.push(e); return; }
+    } else if(injuryBlocks(e.n, reg)){
+      if(reg.groups.indexOf('legs')>=0) INJURY_SINGLE_LEG.some(function(r){ if(r[0].test(e.n)){ repl = r[1]; return true; } return false; });
+      if(!repl){ paused.push(e.n); return; }
+    } else { out.push(e); return; }
+    if(names[repl]){ paused.push(e.n); return; }        // Ersatz steht schon in der Einheit
+    names[repl] = 1;
+    swapped.push({from:e.n, to:repl});
+    out.push(Object.assign({}, e, {n:repl, note:(reg.side && /einbeinig/.test(repl) ? 'Nur '+(reg.side==='links'?'rechts':'links')+' · ' : '')+'statt '+exShortName(e.n)+' (Verletzung)', role:undefined}));
+  });
+  var hints = [];
+  if(paused.length) hints.push('Verletzung '+reg.label+': '+paused.map(exShortName).join(', ')+' pausiert.');
+  if(swapped.length) hints.push(swapped.map(function(x){ return exShortName(x.from)+' → '+x.to; }).join(' · ')+'.');
+  return {day:Object.assign({}, day, {ex:out}), hints:hints, paused:paused, swapped:swapped};
+}
+
 // A2: Übungsrollen. Override "role" am Plan-Eintrag, dann Tabelle, dann Regel
 var ROLE_TABLE = {
   'Bankdrücken (LH)':'main-heavy', 'Kniebeuge (LH)':'main-heavy', 'Schrägbank Bankdrücken (LH)':'main-heavy',
@@ -4118,6 +4164,13 @@ function showPreWorkoutDialog(dayId, day, analysis, opts){
 
 function proceedWithWorkout(dayId, day, applyAdjustments, suggestions, opts){
   opts = opts || {};
+  // V2: Verletzung – betroffene Übungen pausieren bzw. ersetzen
+  if(day && day.type==='gym' && activeInjury()){
+    var ia = injuryAdjustDay(day);
+    if(!ia.day.ex.length){ toast('Alle Übungen von '+day.name+' belasten die verletzte Region – andere Einheit wählen'); return; }
+    day = ia.day;
+    if(ia.hints.length) opts = Object.assign({}, opts, {hints:(opts.hints||[]).concat(ia.hints)});
+  }
   // A6: Prävention bei Fußball in Kürze bzw. Schmerzpause herausnehmen
   if(isAthlete() && day && day.type==='gym'){
     var pf = filterPreventForToday(day);
