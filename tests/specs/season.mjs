@@ -51,4 +51,52 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     d.setSeason('off'); d.setSeason('in');
     assert.equal(d.AppState.schedule.offPeriods, undefined);
   });
+
+  // ── W2 Intervalle ──
+  const OFF = () => Object.assign(SCHED(), { offPeriods: [{ from: '2026-12-01' }] });
+  const sess = (iso, dayName, ex, n = 4) => ({ ts: Date.parse(iso), dayName, durationMs: 3e6, volume: 0,
+    sets: ex.flatMap((e) => Array.from({ length: n }, () => ({ ex: e, w: 80, r: 8, rpe: 8 }))) });
+
+  test('W2 Winterpause: nach Oberkörper-Training Intervalle als Zusatz, nie an Bein-Tagen', () => {
+    const c = app({ schedule: OFF() });
+    const r = c.flexSuggestion();
+    assert.equal(r.main.kind, 'unit');
+    assert.equal(r.main.label, 'Upper A');
+    assert.equal(r.main.condAfter, true);
+    assert.match(r.main.reason, /Danach: 20–30 Min Intervalle auf dem Rad .* \(0\/2 diese Woche\)/);
+    // gestern Upper A → heute Lower: keine Intervalle dazu
+    const l = app({ schedule: OFF(), history: [sess('2026-12-07T17:00:00', 'Upper A', ['Bankdrücken (LH)', 'Klimmzüge'])] });
+    const rl = l.flexSuggestion();
+    assert.equal(rl.main.label, 'Lower');
+    assert.ok(!rl.main.condAfter);
+    assert.doesNotMatch(rl.main.reason, /Intervalle/);
+    // in der Saison: nichts
+    assert.ok(!app().flexSuggestion().main.condAfter);
+  });
+
+  test('W2 Pausentag mit frischen Beinen → Intervalle als Hauptempfehlung; nach 2 pro Woche nicht mehr', () => {
+    const plan = [{ id: 'up', type: 'gym', name: 'Upper', ex: [{ n: 'Bankdrücken (LH)', s: '4×5-8' }, { n: 'Klimmzüge', s: '4×6-10' }] }];
+    const hist = [sess('2026-12-07T17:00:00', 'Upper', ['Bankdrücken (LH)', 'Klimmzüge'], 6)];   // gestern Fokus Druck/Zug
+    const c = loadApp({ plan, schedule: OFF(), history: hist }, { now: NOW });
+    const r = c.flexSuggestion();
+    assert.equal(r.main.kind, 'conditioning');
+    assert.match(r.main.reason, /Ausdauer halten/);
+    assert.ok(r.alt && (r.alt.kind === 'mobility' || r.alt.kind === 'rest'));
+    c.renderTodayCard();
+    assert.match(c.document.getElementById('todayCard').innerHTML, /id="condLog" onclick="openDaySheet\(localDayStr\(Date.now\(\)\),'intervals'\)">Intervalle eintragen/);
+    assert.ok(c.openDaySheet('2026-12-08', 'intervals'));
+    assert.equal(c._daySheet.key, 'intervals', 'Tagesblatt mit Intervallen vorausgewählt');
+    // zwei Einheiten diese Woche (Mo + heute früh) → keine weitere
+    const two = loadApp({ plan, schedule: OFF(), history: hist, activityLog: [
+      { d: '2026-12-07', activity: 'intervals', minutes: 30, rpe: 8 }, { d: '2026-12-08', activity: 'intervals', ts: Date.parse('2026-12-08T07:00:00'), minutes: 25, rpe: 7 }] }, { now: NOW });
+    assert.notEqual(two.flexSuggestion().main.kind, 'conditioning');
+  });
+
+  test('W2 Belastung der Intervalle über Dauer × Härte (Referenz 30 Min × 8)', () => {
+    const c = app();
+    assert.equal(c.refSrpeOf('intervals'), 240);
+    assert.equal(c.activityEntryLoad({ activity: 'intervals', minutes: 30, rpe: 8 }).legs, 1);
+    assert.equal(c.activityEntryLoad({ activity: 'intervals', minutes: 45, rpe: 9 }).legs, 2);
+    assert.equal(c.activityEntryLoad({ activity: 'intervals', minutes: 45, rpe: 9 }).push, 0);
+  });
 }
