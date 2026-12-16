@@ -5331,9 +5331,47 @@ function e1rmHistory(exName, opts){
   });
   return out;
 }
+// fix/post-deload F2: Nach einem Deload (bis 21 Tage danach) knüpft die erste
+// Einheit wieder am Arbeitsgewicht von vor dem Deload an – mit 1 Wdh weniger –,
+// statt vom Deload-Gewicht aus mit kleinen Schritten neu aufzubauen. Der Deload
+// senkt die Ermüdung, nicht die Kraft. War die letzte Einheit danach schon hart
+// (Ø RPE ≥ 9), nur ein normaler Schritt Richtung Arbeitsgewicht.
+var POST_DELOAD_DAYS = 21;
+function postDeloadReturn(exName, range){
+  var key = canonicalEx(exName), sess = [];
+  (AppState.history||[]).forEach(function(e){
+    if(e && (e.sets||[]).some(function(x){ return x && canonicalEx(x.ex)===key && +x.w>0 && +x.r>0; })) sess.push(e);
+  });
+  sess.sort(function(a, b){ return a.ts - b.ts; });
+  var di = -1;
+  for(var i=sess.length-1; i>=0; i--){ if(isDeloadSession(sess[i])){ di = i; break; } }
+  if(di < 0 || Date.now() - sess[di].ts > POST_DELOAD_DAYS*86400000) return null;
+  var pre = null;
+  for(var j=di-1; j>=0; j--){ if(!isDeloadSession(sess[j])){ pre = sess[j]; break; } }
+  if(!pre) return null;
+  var top = function(e){
+    var b = null;
+    (e.sets||[]).forEach(function(x){ if(x && canonicalEx(x.ex)===key && +x.w>0 && +x.r>0 && (!b || +x.w > b.w || (+x.w===b.w && +x.r > b.r))) b = {w:+x.w, r:+x.r}; });
+    return b;
+  };
+  var p = top(pre), lastS = sess[sess.length-1], l = top(lastS);
+  if(!p || !l || l.w >= p.w) return null;           // schon zurück
+  var w = p.w;
+  if(lastS !== sess[di]){
+    var rp = (lastS.sets||[]).filter(function(x){ return x && canonicalEx(x.ex)===key && +x.rpe>0; }).map(function(x){ return +x.rpe; });
+    var avg = rp.length ? rp.reduce(function(a, b){ return a + b; }, 0)/rp.length : null;
+    if(avg !== null && avg >= 9) w = Math.min(p.w, l.w + loadIncrement(l.w, exName));
+  }
+  if(dbGridApplies(exName)) w = dbGridWeight(exName, w);
+  var lo = range ? range.lo : 1, hi = range ? range.hi : p.r;
+  var reps = Math.max(lo, Math.min(hi, p.r - 1));
+  return {weight:w, reps:reps, postDeload:true,
+    hint:'Nach dem Deload zurück aufs Arbeitsgewicht von davor ('+fmtDe(p.w)+' kg × '+p.r+'). Der Deload senkt die Ermüdung, nicht die Kraft – ab hier wieder normal steigern.'};
+}
+
 // fix/post-deload F1: Deload-Einheiten erkennen. Neue Sessions tragen deload:true
-// (finishWorkout). Ältere ohne Kennzeichen am Muster: alle bewerteten Sätze
-// RPE ≤ 6,5 (RIR ≥ 3,5) und bei mindestens der Hälfte der Übungen höchstens
+// (finishWorkout). Ältere ohne Kennzeichen am Muster: mindestens 80 % der
+// bewerteten Sätze RPE ≤ 6,5 (RIR ≥ 3,5) und bei mindestens der Hälfte der Übungen höchstens
 // 93 % des Top-Gewichts der vorherigen Session (Deload = −10 %, RIR 4).
 // Deload-Einheiten sind kein Leistungstest – sie zählen nicht für Trend,
 // Stagnation und Startgewichte nach dem Deload.
@@ -5351,7 +5389,7 @@ function isDeloadSession(sess){
 }
 function deloadPattern(sess, h){
   var rated = (sess.sets||[]).filter(function(x){ return x && x.rpe!=null && x.rpe!=='' && +x.rpe>0; });
-  if(rated.length < 3 || rated.some(function(x){ return +x.rpe > 6.5; })) return false;
+  if(rated.length < 3 || rated.filter(function(x){ return +x.rpe <= 6.5; }).length < 0.8*rated.length) return false;
   var top = {};
   (sess.sets||[]).forEach(function(x){ if(x && +x.w>0){ var k = canonicalEx(x.ex); top[k] = Math.max(top[k]||0, +x.w); } });
   var names = Object.keys(top), cmp = 0, lighter = 0;
@@ -6351,6 +6389,9 @@ function coachSuggestionCore(exName, targetStr){
     }
     return {weight:null, reps:range?range.lo:null, hint:'😌 Deload aktiv: lockere Ausführung, 2–3 Wdh Reserve lassen.'};
   }
+
+  // ── F2 NACH DEM DELOAD: zurück aufs Arbeitsgewicht von davor ──
+  if(!bwMode){ var pdr = postDeloadReturn(exName, range); if(pdr) return pdr; }
 
   // ── PRIORITÄT 0 – TRAININGSPAUSE: Wiedereinstieg statt Progression ──
   // Ohne das schlägt die App nach Wochen Pause unverändert +2,5 kg vor.

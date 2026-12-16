@@ -46,4 +46,32 @@ export default function ({ test, assert, loadApp }) {
     c.finishWorkout();
     assert.equal(c.AppState.history[c.AppState.history.length - 1].deload, true);
   });
+
+  test('F2 Nach dem Deload zurück aufs Arbeitsgewicht von davor (1 Wdh weniger)', () => {
+    const c = app();
+    const b = c.coachSuggestion(BANK, '4×3-6');
+    assert.equal(b.weight, 105);
+    assert.equal(b.reps, 5);
+    assert.match(b.hint, /Nach dem Deload zurück aufs Arbeitsgewicht von davor \(105 kg × 6\)/);
+    const k = c.coachSuggestion(KB, '4×3-6');
+    assert.equal(k.weight, 165);
+    assert.equal(k.reps, 5);
+  });
+
+  test('F2 Grenzen: harte Einheit danach → nur ein Schritt; schon zurück → normal; nach 21 Tagen → normal', () => {
+    // letzte Einheit nach dem Deload war schon hart (RPE 9)
+    const hard = HIST(); hard[4] = S('2026-12-10', [...set(BANK, 95, 4, 9, 4), ...set(KB, 150, 4, 9, 4)]);
+    const c1 = app({ history: hard });
+    assert.equal(c1.coachSuggestion(BANK, '4×3-6').weight, 97.5);
+    // schon wieder auf 105 → normale Progression
+    const back = HIST(); back[4] = S('2026-12-10', [...set(BANK, 105, 5, 8, 4), ...set(KB, 165, 5, 8, 4)]);
+    assert.doesNotMatch(app({ history: back }).coachSuggestion(BANK, '4×3-6').hint || '', /Nach dem Deload/);
+    // Deload länger als 21 Tage her
+    const old = loadApp({ plan: PLAN(), history: HIST() }, { now: '2027-01-05T18:00:00' });
+    assert.doesNotMatch(old.coachSuggestion(BANK, '4×3-6').hint || '', /Nach dem Deload/);
+    // direkt nach der Deload-Woche (noch keine Einheit danach)
+    const just = loadApp({ plan: PLAN(), history: HIST().slice(0, 4) }, { now: '2026-12-07T18:00:00' });
+    just.deloadActive = () => false;
+    assert.equal(just.coachSuggestion(BANK, '4×3-6').weight, 105);
+  });
 }
