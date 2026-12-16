@@ -106,4 +106,19 @@ export default function ({ test, assert, loadApp }) {
     // ohne Historie: erste Pflicht-Einheit
     assert.equal(loadApp({ plan }, { now: '2026-12-14T18:00:00' }).nextRotationUnit().name, 'Upper A');
   });
+
+  test('F5 Kein drittes Mal dieselbe Gruppe pro Woche, wenn das Mindestziel erreicht ist', () => {
+    const plan = [
+      { id: 'up', type: 'gym', name: 'Upper', ex: [{ n: BANK, s: '4×3-6' }, { n: 'Klimmzüge', s: '4×5-8' }, { n: 'Rudern (LH Untergriff)', s: '3×5-8' }] },
+      { id: 'lo', type: 'gym', name: 'Lower', ex: [{ n: KB, s: '4×3-6' }, { n: 'Beinpresse', s: '3×6-10' }, { n: 'Beinbeuger (Maschine liegend)', s: '3×10-15' }] }];
+    const up = (d) => S(d, [...set(BANK, 100, 5, 8, 4), ...set('Klimmzüge', 0, 8, 8, 4), ...set('Rudern (LH Untergriff)', 80, 6, 8, 3)], { dayName: 'Upper' });
+    const lo = (d) => S(d, [...set(KB, 150, 5, 8, 4), ...set('Beinpresse', 200, 8, 8, 3), ...set('Beinbeuger (Maschine liegend)', 40, 12, 8, 3)], { dayName: 'Lower' });
+    // Mo Lower, Di Upper, Do Lower, Fr Upper → So: Beine/Oberkörper je 2× → kein Gym mehr (Ziel 3–4)
+    const c = loadApp({ plan, history: [lo('2026-12-14'), up('2026-12-15'), lo('2026-12-17'), up('2026-12-18')] }, { now: '2026-12-20T09:00:00' });
+    const r = c.flexSuggestion();
+    assert.notEqual(r.main.kind, 'unit', JSON.stringify(r.main.label));
+    // Mindestziel noch nicht erreicht → dritte Einheit erlaubt
+    const d = loadApp({ plan, schedule: { appointments: [], weekGoal: { min: 5, max: 6 } }, history: [lo('2026-12-14'), up('2026-12-15'), lo('2026-12-17'), up('2026-12-18')] }, { now: '2026-12-20T09:00:00' });
+    assert.equal(d.flexSuggestion().main.kind, 'unit');
+  });
 }

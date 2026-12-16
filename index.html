@@ -2859,6 +2859,9 @@ function flexSuggestionBase(date){
     if(!focus.length) return null;
     var injR = injuryRegion();
     if(injR && focus.some(function(g){ return injR.groups.indexOf(g)>=0; })) return null;   // V3: Verletzung
+    // F5: Wochenziel-Minimum erreicht und jede Fokus-Gruppe diese Woche schon 2×
+    // trainiert → kein drittes Mal (2×/Woche je Muskel reicht, Schoenfeld 2016)
+    if(weekGym >= goal.min && focus.every(function(g){ return (exposure[g]||0) >= 2; })) return null;
     var c = {kind:'unit', day:day, label:day.name, focus:focus, variant:null, light:false, noMain:false, hints:[]};
     c.minRec = Math.min.apply(null, focus.map(function(g){ return rec[g]; }));
     c.avgRec = focus.reduce(function(a, g){ return a + rec[g]; }, 0) / focus.length;
