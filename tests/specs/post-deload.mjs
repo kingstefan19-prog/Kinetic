@@ -74,4 +74,19 @@ export default function ({ test, assert, loadApp }) {
     just.deloadActive = () => false;
     assert.equal(just.coachSuggestion(BANK, '4×3-6').weight, 105);
   });
+
+  test('F3 Plateau-Hinweis: ab > 12 Wdh über Wdh/Gewicht, Text nennt das Prüffenster', () => {
+    const SH = 'Seitheben (Kabel)';
+    const mk = (reps) => loadApp({ plan: [{ id: 'u', type: 'gym', name: 'U', ex: [{ n: SH, s: '2×10-15' }, { n: BANK, s: '4×3-6' }] }],
+      history: reps.map((r, i) => S(['2026-11-23', '2026-11-30', '2026-12-07', '2026-12-14'][i], [...set(SH, 20, r, 8, 2), ...set(BANK, 100, 5, 8, 4)])) },
+      { now: '2026-12-16T18:00:00' });
+    const up = mk([12, 12, 13, 14]);
+    assert.doesNotMatch(up.coachSuggestion(SH, '2×10-15').hint, /⚠️/);
+    assert.notEqual(up.liftTrend(SH).trend, 'plateau', 'Kraft-Karte: kein Plateau');
+    const flat = mk([12, 12, 12, 12]);
+    assert.match(flat.coachSuggestion(SH, '2×10-15').hint, /⚠️ Seit 3 Sessions weder mehr Wdh noch mehr Gewicht/);
+    const bank = flat.coachSuggestion(BANK, '4×3-6').hint;
+    assert.match(bank, /⚠️ E1RM seit 3 Sessions flach/);
+    assert.doesNotMatch(bank, /seit \d{2,} Sessions/);
+  });
 }

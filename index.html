@@ -5425,6 +5425,10 @@ function liftTrend(exName){
     var gain = ref>0 ? (last-ref)/ref*100 : 0;
     if(gain < 1.0) plateau = true;
   }
+  // F3: ab Wdh-Obergrenze > 12 im Plan ist das E1RM gedeckelt – Fortschritt
+  // sind dort mehr Wdh bei gleichem Gewicht oder mehr Gewicht
+  var pl = planLifts()[canonicalEx(exName)];
+  if(pl && pl.range && pl.range.hi > 12) plateau = repPlateau(exName);
   var regress = last < prev*0.97; // >3 % Abfall = Rückschritt
   return {
     trend: regress ? 'down' : plateau ? 'plateau' : deltaPct>0.5 ? 'up' : 'flat',
@@ -6579,10 +6583,14 @@ function coachSuggestionCore(exName, targetStr){
   if(avgRpe !== null && avgRpe <= 7){
     hint = 'Viel Reserve (RIR ≥ 3) – ggf. +'+loadIncrement(workW, exName)+' kg statt nur +1 Wdh.';
   }
-  // Plateau-Hinweis: E1RM seit mehreren Sessions flach → Reiz variieren
+  // Plateau-Hinweis: seit 3 Sessions kein Fortschritt → Reiz variieren.
+  // F3: ab Wdh-Obergrenze > 12 über Wdh/Gewicht (E1RM ist bei 12 Wdh gedeckelt);
+  // die Zahl im Text ist das Prüffenster (3 Sessions), nicht alle Sessions
+  var repBased = range && range.hi > 12;
   var trend = liftTrend(exName);
-  if(trend.plateau && trend.sessions>=3){
-    hint = joinHint(hint, '⚠️ E1RM seit '+trend.sessions+' Sessions flach – Variante wechseln (↑ Schwerer) oder Extra-Satz');
+  if(repBased ? repPlateau(exName) : (trend.plateau && trend.sessions>=3)){
+    hint = joinHint(hint, repBased ? '⚠️ Seit 3 Sessions weder mehr Wdh noch mehr Gewicht – Variante wechseln (↑ Schwerer) oder Extra-Satz'
+                                   : '⚠️ E1RM seit 3 Sessions flach – Variante wechseln (↑ Schwerer) oder Extra-Satz');
   }
   // Kein separater Autoreg-Hinweis mehr (fix/integration, Punkt 4): er
   // widersprach dem eigentlichen Vorschlag; die RIR-Steuerung läuft über die
