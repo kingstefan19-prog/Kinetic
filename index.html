@@ -5155,6 +5155,7 @@ function finishWorkout(){
   const endTs=s.lastSetTs||Date.now();
   const entry={ts:endTs,dayName:s.dayName,durationMs:Math.max(0,endTs-s.startTs),volume,sets};
   if(s.skipped && s.skipped.length) entry.skipped=s.skipped.slice();   // feat/skip-redistribute
+  if(deloadActive()) entry.deload=true;                                // F1: Deload-Einheit (optional)
   const pauseStats=isAthlete() ? mainPauseStats(sets) : null;        // A10
   if(s.primer && s.primer.done && s.primer.done.some(Boolean))         // A7: ohne Gewicht, kein Arbeitssatz
     entry.primer={kind:s.primer.kind, sets:s.primer.done.filter(Boolean).length, reps:s.primer.reps};
@@ -5321,13 +5322,48 @@ function recomputePRs(history){
 
 // E1RM-Verlauf einer Übung über die gesamte History → [{ts, e1rm}]
 // Liest aus den gespeicherten Sätzen, funktioniert daher auch für Alt-Daten.
-function e1rmHistory(exName){
-  var out = [];
+function e1rmHistory(exName, opts){
+  var out = [], noDeload = opts && opts.noDeload;
   (AppState.history||[]).forEach(function(sess){
+    if(noDeload && isDeloadSession(sess)) return;
     var best = sessionBestE1rm(sess.sets, exName);
     if(best>0) out.push({ts:sess.ts, e1rm:Math.round(best*10)/10});
   });
   return out;
+}
+// fix/post-deload F1: Deload-Einheiten erkennen. Neue Sessions tragen deload:true
+// (finishWorkout). Ältere ohne Kennzeichen am Muster: alle bewerteten Sätze
+// RPE ≤ 6,5 (RIR ≥ 3,5) und bei mindestens der Hälfte der Übungen höchstens
+// 93 % des Top-Gewichts der vorherigen Session (Deload = −10 %, RIR 4).
+// Deload-Einheiten sind kein Leistungstest – sie zählen nicht für Trend,
+// Stagnation und Startgewichte nach dem Deload.
+var _deloadCache = null;
+function isDeloadSession(sess){
+  if(!sess) return false;
+  if(sess.deload===true) return true;
+  if(sess.deload===false) return false;
+  var h = AppState.history||[];
+  if(!_deloadCache || _deloadCache.h!==h || _deloadCache.n!==h.length) _deloadCache = {h:h, n:h.length, map:new Map()};
+  if(_deloadCache.map.has(sess)) return _deloadCache.map.get(sess);
+  var res = deloadPattern(sess, h);
+  _deloadCache.map.set(sess, res);
+  return res;
+}
+function deloadPattern(sess, h){
+  var rated = (sess.sets||[]).filter(function(x){ return x && x.rpe!=null && x.rpe!=='' && +x.rpe>0; });
+  if(rated.length < 3 || rated.some(function(x){ return +x.rpe > 6.5; })) return false;
+  var top = {};
+  (sess.sets||[]).forEach(function(x){ if(x && +x.w>0){ var k = canonicalEx(x.ex); top[k] = Math.max(top[k]||0, +x.w); } });
+  var names = Object.keys(top), cmp = 0, lighter = 0;
+  names.forEach(function(k){
+    for(var i=h.length-1; i>=0; i--){
+      var e = h[i]; if(!e || !(e.ts < sess.ts)) continue;
+      var pw = 0;
+      (e.sets||[]).forEach(function(x){ if(x && canonicalEx(x.ex)===k && +x.w>pw) pw = +x.w; });
+      if(pw > 0){ cmp++; if(top[k] <= pw*0.93) lighter++; break; }
+    }
+  });
+  return cmp > 0 && lighter*2 >= cmp;
 }
 
 // Aktuelles (zuletzt erreichtes) E1RM einer Übung
@@ -5339,7 +5375,7 @@ function currentE1rm(exName){
 // Trend einer Übung anhand des E1RM-Verlaufs
 // → {trend:'new'|'up'|'flat'|'plateau'|'down', pct, last, prev, sessions, plateau}
 function liftTrend(exName){
-  var h = e1rmHistory(exName);
+  var h = e1rmHistory(exName, {noDeload:true});
   if(h.length<2) return {trend:'new', pct:0, sessions:h.length, plateau:false};
   var last = h[h.length-1].e1rm;
   var prev = h[h.length-2].e1rm;
@@ -5373,9 +5409,10 @@ function planLifts(){
   return out;
 }
 // Bester Satz je Session (höchstes Gewicht, dabei die meisten Wdh), chronologisch
-function topSetHistory(exName){
+function topSetHistory(exName, since){
   var key = canonicalEx(exName), out = [];
   (AppState.history||[]).slice().sort(function(a, b){ return (a.ts||0) - (b.ts||0); }).forEach(function(sess){
+    if(!sess || (since && !(sess.ts >= since)) || isDeloadSession(sess)) return;
     var best = null;
     (sess.sets||[]).forEach(function(x){
       if(!x || canonicalEx(x.ex)!==key || !(+x.w>0) || !(+x.r>0)) return;
@@ -5387,16 +5424,25 @@ function topSetHistory(exName){
 }
 // Ab Wdh-Obergrenze > 12 deckelt das E1RM (Cap 12 Wdh) – Fortschritt sind dort
 // mehr Wdh bei gleichem Gewicht oder mehr Gewicht (Vergleich über 3 Sessions)
-function repPlateau(exName){
-  var h = topSetHistory(exName);
+function repPlateau(exName, since){
+  var h = topSetHistory(exName, since);
   if(h.length < 3) return false;
   var last = h[h.length-1], ref = h[h.length-3];
   return !(last.w > ref.w || (last.w===ref.w && last.r > ref.r));
 }
 // Übungen, die stagnieren: nur Übungen im aktiven Plan, in den letzten 28 Tagen
-// trainiert; seit ≥3 Sessions ohne Fortschritt (E1RM bzw. Wdh/Gewicht ab > 12 Wdh)
+// trainiert; seit ≥3 Sessions ohne Fortschritt (E1RM bzw. Wdh/Gewicht ab > 12 Wdh).
+// F1: gezählt werden nur Sessions im aktuellen Zyklus (seit Zyklusstart) und keine
+// Deload-Einheiten – sonst wirkt der Deload selbst wie ein Plateau.
+function e1rmPlateauSince(exName, since){
+  var h = e1rmHistory(exName, {noDeload:true}).filter(function(x){ return x.ts >= since; });
+  if(h.length < 3) return false;
+  var last = h[h.length-1].e1rm, ref = h[h.length-3].e1rm;
+  return ref > 0 && (last - ref)/ref*100 < 1.0;
+}
 function stalledLifts(){
   var plan = planLifts(), since = Date.now() - 28*86400000, recent = {};
+  var cycle = 0; try { cycle = +mesoInfo().start || 0; } catch(e){}
   (AppState.history||[]).forEach(function(sess){
     if(!sess || !(sess.ts >= since)) return;
     (sess.sets||[]).forEach(function(s){ if(s && s.ex && s.w && s.r) recent[canonicalEx(s.ex)] = true; });
@@ -5405,9 +5451,8 @@ function stalledLifts(){
   Object.keys(plan).forEach(function(k){
     if(!recent[k]) return;
     var p = plan[k];
-    if(p.range && p.range.hi > 12){ if(repPlateau(k)) stalled.push(p.name); return; }
-    var t = liftTrend(k);
-    if(t.sessions>=3 && t.plateau) stalled.push(p.name);
+    if(p.range && p.range.hi > 12){ if(repPlateau(k, cycle)) stalled.push(p.name); return; }
+    if(e1rmPlateauSince(k, cycle)) stalled.push(p.name);
   });
   return stalled;
 }

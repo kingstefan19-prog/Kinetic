@@ -156,7 +156,7 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     { n: 'Klimmzüge', s: '4×6-10' }, { n: 'Seitheben (Kabel)', s: '3×12-15' }, { n: 'Beinbeuger (sitzend)', s: '3×10-12' }] }];
   const FLAT = [[100, 5], [100, 5], [100, 5]], UP = [[100, 5], [102.5, 5], [105, 5]];
   const deloadApp = (lifts, days) => {
-    const c = loadApp({ plan: PLAN5(), history: hist(lifts, days) }, { now: NOW });
+    const c = loadApp({ plan: PLAN5(), history: hist(lifts, days), meso: { start: Date.parse((days || DAYS)[0] + 'T00:00:00') } }, { now: NOW });   // Zyklus ab der ersten Session
     c.mesoWeek = () => 3; c.deloadActive = () => false;   // Woche 3: vorzeitiger Deload möglich
     return c;
   };

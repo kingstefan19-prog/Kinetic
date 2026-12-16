@@ -1,0 +1,49 @@
+// fix/post-deload – Deload-Einheiten erkennen, Rückkehr aufs Arbeitsgewicht,
+// Plateau-Hinweis ab > 12 Wdh, Rotation nach längster Pause. Synthetische Daten.
+export const title = 'Nach dem Deload · Stagnation, Rückkehr, Plateau-Hinweis, Rotation';
+
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+export default function ({ test, assert, loadApp }) {
+  const BANK = 'Bankdrücken (LH)', KB = 'Kniebeuge (LH)';
+  const S = (d, sets, extra = {}) => Object.assign({ ts: Date.parse(d + 'T17:00:00'), dayName: 'GK', durationMs: 3e6, volume: 0, sets }, extra);
+  const set = (ex, w, r, rpe, n) => Array.from({ length: n }, () => ({ ex, w, r, rpe }));
+  // 3 Wochen Aufbau, Deload-Woche (−10 %, RPE 6), danach 1 Session auf Deload-Niveau
+  const HIST = () => [
+    S('2026-11-09', [...set(BANK, 100, 6, 8, 4), ...set(KB, 160, 5, 8, 4)]),
+    S('2026-11-16', [...set(BANK, 102.5, 6, 8, 4), ...set(KB, 162.5, 5, 8, 4)]),
+    S('2026-11-23', [...set(BANK, 105, 6, 8.5, 4), ...set(KB, 165, 6, 8, 4)]),
+    S('2026-11-30', [...set(BANK, 95, 3, 6, 3), ...set(KB, 150, 3, 6, 3)]),          // Deload (ohne Kennzeichen)
+    S('2026-12-10', [...set(BANK, 95, 4, 7, 4), ...set(KB, 150, 4, 7, 4)]),          // danach auf Deload-Niveau
+  ];
+  const PLAN = () => [{ id: 'gk', type: 'gym', name: 'GK', ex: [{ n: BANK, s: '4×3-6' }, { n: KB, s: '4×3-6' }] }];
+  const app = (extra = {}) => loadApp({ plan: PLAN(), history: HIST(), meso: { start: Date.parse('2026-12-07T00:00:00') }, ...extra }, { now: '2026-12-16T18:00:00' });
+
+  test('F1 Deload-Einheiten werden erkannt (Kennzeichen oder Muster −10 %, RPE ≤ 6,5)', () => {
+    const c = app();
+    const h = c.AppState.history;
+    assert.deepEqual(plain(h.map((e) => c.isDeloadSession(e))), [false, false, false, true, false]);
+    assert.equal(c.isDeloadSession(Object.assign({}, h[2], { deload: true })), true, 'Kennzeichen');
+    // leichte Session mit RPE 8 ist kein Deload
+    assert.equal(c.isDeloadSession(S('2026-12-01', set(BANK, 90, 8, 8, 3))), false);
+  });
+
+  test('F1 Kein Deload-Alarm direkt nach dem Deload; Trend ohne Deload-Einheiten', () => {
+    const c = app();
+    c.mesoWeek = () => 2; c.deloadActive = () => false;
+    assert.deepEqual(plain(c.stalledLifts()), [], 'nur Sessions im aktuellen Zyklus, ohne Deload');
+    assert.equal(c.needsDeload(), null);
+    assert.equal(c.e1rmHistory(BANK, { noDeload: true }).length, 4);
+    assert.equal(c.e1rmHistory(BANK).length, 5, 'Verlaufsanzeige bleibt vollständig');
+  });
+
+  test('F1 finishWorkout kennzeichnet Einheiten während eines Deloads', () => {
+    const c = app();
+    c.deloadActive = () => true;
+    c.startWorkout('gk', { fromRec: true });
+    const s = c.AppState.activeSession;
+    s.exercises.forEach((e) => e.sets.forEach((st) => { st.w = '90'; st.r = '5'; st.rpe = '6'; st.done = true; }));
+    c.finishWorkout();
+    assert.equal(c.AppState.history[c.AppState.history.length - 1].deload, true);
+  });
+}
