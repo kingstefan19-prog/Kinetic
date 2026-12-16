@@ -55,7 +55,8 @@ export default function ({ test, todo, assert, loadApp, loadFixture }) {
     assert.equal(ctx.baseDayName('Upper B (2. Frequenz) (KI-optimiert)'), 'Upper B (2. Frequenz)');
     // "Legs A als Nächstes": Rotation zieht Legs A vor, bis es trainiert ist
     const id = ctx.oftenMissedDays()[0].id;
-    assert.notEqual(ctx.nextRotationUnit().name, 'Legs A');
+    // F4: die am längsten nicht trainierte Einheit kommt ohnehin als Nächstes
+    assert.equal(ctx.nextRotationUnit().name, 'Legs A');
     ctx.preferUnitNext(id);
     assert.equal(ctx.nextRotationUnit().name, 'Legs A');
     ctx.AppState.history.push({ ts: Date.now() + 1, dayName: 'Legs A', durationMs: 3e6, volume: 0, sets: [{ ex: 'Beinstrecker', w: 45, r: 12, rpe: 8 }] });

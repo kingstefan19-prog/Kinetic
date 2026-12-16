@@ -156,7 +156,7 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     { n: 'Klimmzüge', s: '4×6-10' }, { n: 'Seitheben (Kabel)', s: '3×12-15' }, { n: 'Beinbeuger (sitzend)', s: '3×10-12' }] }];
   const FLAT = [[100, 5], [100, 5], [100, 5]], UP = [[100, 5], [102.5, 5], [105, 5]];
   const deloadApp = (lifts, days) => {
-    const c = loadApp({ plan: PLAN5(), history: hist(lifts, days) }, { now: NOW });
+    const c = loadApp({ plan: PLAN5(), history: hist(lifts, days), meso: { start: Date.parse((days || DAYS)[0] + 'T00:00:00') } }, { now: NOW });   // Zyklus ab der ersten Session
     c.mesoWeek = () => 3; c.deloadActive = () => false;   // Woche 3: vorzeitiger Deload möglich
     return c;
   };
@@ -171,7 +171,7 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
 
   test('5 Seitheben (Kabel) 20 kg mit 12 → 13 → 14 Wdh gilt nicht als Plateau; 12 → 12 → 12 schon', () => {
     const c = deloadApp({ 'Seitheben (Kabel)': [[20, 12], [20, 13], [20, 14]] });
-    assert.equal(c.liftTrend('Seitheben (Kabel)').plateau, true, 'E1RM ist bei 12 Wdh gedeckelt');
+    assert.equal(c.liftTrend('Seitheben (Kabel)').plateau, false, 'F3: liftTrend zählt ab > 12 Wdh mehr Wdh als Fortschritt');
     assert.deepEqual(plain(c.stalledLifts()), []);
     assert.deepEqual(plain(deloadApp({ 'Seitheben (Kabel)': [[20, 12], [20, 12], [20, 12]] }).stalledLifts()), ['Seitheben (Kabel)']);
     assert.deepEqual(plain(deloadApp({ 'Seitheben (Kabel)': [[20, 15], [22.5, 10], [22.5, 12]] }).stalledLifts()), [], 'mehr Gewicht = Fortschritt');

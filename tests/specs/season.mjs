@@ -218,7 +218,7 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     const FLAT = (ex) => days.map((d) => ({ ts: Date.parse(d + 'T17:00:00'), dayName: 'GK', durationMs: 3e6, volume: 0,
       sets: ex.map((e) => ({ ex: e, w: 100, r: 5, rpe: 8 })) }));
     const P5 = [{ id: 'gk', type: 'gym', name: 'GK', ex: [{ n: 'Bankdrücken (LH)', s: '4×5-8' }, { n: 'Kniebeuge (LH)', s: '4×5-8' }] }];
-    const mk = (user) => { const c = loadApp({ plan: P5, history: FLAT(['Bankdrücken (LH)', 'Kniebeuge (LH)']), user }, { now: '2026-12-02T10:00:00' });
+    const mk = (user) => { const c = loadApp({ plan: P5, history: FLAT(['Bankdrücken (LH)', 'Kniebeuge (LH)']), user, meso: { start: Date.parse('2026-11-16T00:00:00') } }, { now: '2026-12-02T10:00:00' });
       c.mesoWeek = () => 3; c.deloadActive = () => false; return c; };
     assert.ok(mk({}).needsDeload(), 'ohne Verletzung: Deload-Vorschlag');
     assert.equal(mk({ injury: { region: 'back', since: '2026-12-01' } }).needsDeload(), null);

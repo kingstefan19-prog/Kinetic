@@ -2524,11 +2524,29 @@ function nextRotationUnit(until){
   var ov = AppState.schedule && AppState.schedule.nextOverride, t = until==null ? Date.now() : +new Date(until);
   if(ov && ov.ts <= t && unitById(ov.id) && !(last && last.ts >= ov.ts && last.unit===unitById(ov.id))) return unitById(ov.id);
   var start = last ? units.indexOf(last.unit) + 1 : 0;
+  // F4: unter den Pflicht-Einheiten die, die am längsten nicht trainiert wurde
+  // (nie trainiert = zuerst). Gleichstand → Reihenfolge des Plans ab der zuletzt
+  // trainierten. Bei normaler Reihenfolge identisch mit "die nächste nach der letzten";
+  // nach einer Abweichung wird keine Einheit mehr übersprungen.
+  var best = null;
   for(var k=0; k<units.length; k++){
     var u = units[(start + k) % units.length];
-    if(!u.optional) return u;
+    if(u.optional) continue;
+    var lt = unitLastTs(u, t);
+    if(!best || lt < best.ts) best = {u:u, ts:lt};
   }
-  return units[start % units.length];
+  return best ? best.u : units[start % units.length];
+}
+// Zeitpunkt, an dem eine Einheit zuletzt trainiert wurde (−∞ = nie), inkl. Wochen-Vorschau
+function unitLastTs(u, t){
+  var lt = -Infinity;
+  (AppState.history||[]).forEach(function(e){ if(e && e.ts<=t && e.ts>lt && unitOfSession(e)===u) lt = e.ts; });
+  (AppState.activityLog||[]).forEach(function(a){
+    var ts = activityTs(a);
+    if(a && a.status!=='cancelled' && ts<=t && ts>lt && unitOfSession(a)===u) lt = ts;
+  });
+  if(_forecast) _forecast.events.forEach(function(e){ if(e.unit===u && e.ts<=t && e.ts>lt) lt = e.ts; });
+  return lt;
 }
 // ↑/↓ im Plan: mit der vorherigen bzw. nächsten Gym-Einheit tauschen
 function moveGymDay(idx, dir){
@@ -2841,6 +2859,9 @@ function flexSuggestionBase(date){
     if(!focus.length) return null;
     var injR = injuryRegion();
     if(injR && focus.some(function(g){ return injR.groups.indexOf(g)>=0; })) return null;   // V3: Verletzung
+    // F5: Wochenziel-Minimum erreicht und jede Fokus-Gruppe diese Woche schon 2×
+    // trainiert → kein drittes Mal (2×/Woche je Muskel reicht, Schoenfeld 2016)
+    if(weekGym >= goal.min && focus.every(function(g){ return (exposure[g]||0) >= 2; })) return null;
     var c = {kind:'unit', day:day, label:day.name, focus:focus, variant:null, light:false, noMain:false, hints:[]};
     c.minRec = Math.min.apply(null, focus.map(function(g){ return rec[g]; }));
     c.avgRec = focus.reduce(function(a, g){ return a + rec[g]; }, 0) / focus.length;
@@ -5155,6 +5176,7 @@ function finishWorkout(){
   const endTs=s.lastSetTs||Date.now();
   const entry={ts:endTs,dayName:s.dayName,durationMs:Math.max(0,endTs-s.startTs),volume,sets};
   if(s.skipped && s.skipped.length) entry.skipped=s.skipped.slice();   // feat/skip-redistribute
+  if(deloadActive()) entry.deload=true;                                // F1: Deload-Einheit (optional)
   const pauseStats=isAthlete() ? mainPauseStats(sets) : null;        // A10
   if(s.primer && s.primer.done && s.primer.done.some(Boolean))         // A7: ohne Gewicht, kein Arbeitssatz
     entry.primer={kind:s.primer.kind, sets:s.primer.done.filter(Boolean).length, reps:s.primer.reps};
@@ -5321,13 +5343,86 @@ function recomputePRs(history){
 
 // E1RM-Verlauf einer Übung über die gesamte History → [{ts, e1rm}]
 // Liest aus den gespeicherten Sätzen, funktioniert daher auch für Alt-Daten.
-function e1rmHistory(exName){
-  var out = [];
+function e1rmHistory(exName, opts){
+  var out = [], noDeload = opts && opts.noDeload;
   (AppState.history||[]).forEach(function(sess){
+    if(noDeload && isDeloadSession(sess)) return;
     var best = sessionBestE1rm(sess.sets, exName);
     if(best>0) out.push({ts:sess.ts, e1rm:Math.round(best*10)/10});
   });
   return out;
+}
+// fix/post-deload F2: Nach einem Deload (bis 21 Tage danach) knüpft die erste
+// Einheit wieder am Arbeitsgewicht von vor dem Deload an – mit 1 Wdh weniger –,
+// statt vom Deload-Gewicht aus mit kleinen Schritten neu aufzubauen. Der Deload
+// senkt die Ermüdung, nicht die Kraft. War die letzte Einheit danach schon hart
+// (Ø RPE ≥ 9), nur ein normaler Schritt Richtung Arbeitsgewicht.
+var POST_DELOAD_DAYS = 21;
+function postDeloadReturn(exName, range){
+  var key = canonicalEx(exName), sess = [];
+  (AppState.history||[]).forEach(function(e){
+    if(e && (e.sets||[]).some(function(x){ return x && canonicalEx(x.ex)===key && +x.w>0 && +x.r>0; })) sess.push(e);
+  });
+  sess.sort(function(a, b){ return a.ts - b.ts; });
+  var di = -1;
+  for(var i=sess.length-1; i>=0; i--){ if(isDeloadSession(sess[i])){ di = i; break; } }
+  if(di < 0 || Date.now() - sess[di].ts > POST_DELOAD_DAYS*86400000) return null;
+  var pre = null;
+  for(var j=di-1; j>=0; j--){ if(!isDeloadSession(sess[j])){ pre = sess[j]; break; } }
+  if(!pre) return null;
+  var top = function(e){
+    var b = null;
+    (e.sets||[]).forEach(function(x){ if(x && canonicalEx(x.ex)===key && +x.w>0 && +x.r>0 && (!b || +x.w > b.w || (+x.w===b.w && +x.r > b.r))) b = {w:+x.w, r:+x.r}; });
+    return b;
+  };
+  var p = top(pre), lastS = sess[sess.length-1], l = top(lastS);
+  if(!p || !l || l.w >= p.w) return null;           // schon zurück
+  var w = p.w;
+  if(lastS !== sess[di]){
+    var rp = (lastS.sets||[]).filter(function(x){ return x && canonicalEx(x.ex)===key && +x.rpe>0; }).map(function(x){ return +x.rpe; });
+    var avg = rp.length ? rp.reduce(function(a, b){ return a + b; }, 0)/rp.length : null;
+    if(avg !== null && avg >= 9) w = Math.min(p.w, l.w + loadIncrement(l.w, exName));
+  }
+  if(dbGridApplies(exName)) w = dbGridWeight(exName, w);
+  var lo = range ? range.lo : 1, hi = range ? range.hi : p.r;
+  var reps = Math.max(lo, Math.min(hi, p.r - 1));
+  return {weight:w, reps:reps, postDeload:true,
+    hint:'Nach dem Deload zurück aufs Arbeitsgewicht von davor ('+fmtDe(p.w)+' kg × '+p.r+'). Der Deload senkt die Ermüdung, nicht die Kraft – ab hier wieder normal steigern.'};
+}
+
+// fix/post-deload F1: Deload-Einheiten erkennen. Neue Sessions tragen deload:true
+// (finishWorkout). Ältere ohne Kennzeichen am Muster: mindestens 80 % der
+// bewerteten Sätze RPE ≤ 6,5 (RIR ≥ 3,5) und bei mindestens der Hälfte der Übungen höchstens
+// 93 % des Top-Gewichts der vorherigen Session (Deload = −10 %, RIR 4).
+// Deload-Einheiten sind kein Leistungstest – sie zählen nicht für Trend,
+// Stagnation und Startgewichte nach dem Deload.
+var _deloadCache = null;
+function isDeloadSession(sess){
+  if(!sess) return false;
+  if(sess.deload===true) return true;
+  if(sess.deload===false) return false;
+  var h = AppState.history||[];
+  if(!_deloadCache || _deloadCache.h!==h || _deloadCache.n!==h.length) _deloadCache = {h:h, n:h.length, map:new Map()};
+  if(_deloadCache.map.has(sess)) return _deloadCache.map.get(sess);
+  var res = deloadPattern(sess, h);
+  _deloadCache.map.set(sess, res);
+  return res;
+}
+function deloadPattern(sess, h){
+  var rated = (sess.sets||[]).filter(function(x){ return x && x.rpe!=null && x.rpe!=='' && +x.rpe>0; });
+  if(rated.length < 3 || rated.filter(function(x){ return +x.rpe <= 6.5; }).length < 0.8*rated.length) return false;
+  var top = {};
+  (sess.sets||[]).forEach(function(x){ if(x && +x.w>0){ var k = canonicalEx(x.ex); top[k] = Math.max(top[k]||0, +x.w); } });
+  var names = Object.keys(top), cmp = 0, lighter = 0;
+  names.forEach(function(k){
+    for(var i=h.length-1; i>=0; i--){
+      var e = h[i]; if(!e || !(e.ts < sess.ts)) continue;
+      var pw = 0;
+      (e.sets||[]).forEach(function(x){ if(x && canonicalEx(x.ex)===k && +x.w>pw) pw = +x.w; });
+      if(pw > 0){ cmp++; if(top[k] <= pw*0.93) lighter++; break; }
+    }
+  });
+  return cmp > 0 && lighter*2 >= cmp;
 }
 
 // Aktuelles (zuletzt erreichtes) E1RM einer Übung
@@ -5339,7 +5434,7 @@ function currentE1rm(exName){
 // Trend einer Übung anhand des E1RM-Verlaufs
 // → {trend:'new'|'up'|'flat'|'plateau'|'down', pct, last, prev, sessions, plateau}
 function liftTrend(exName){
-  var h = e1rmHistory(exName);
+  var h = e1rmHistory(exName, {noDeload:true});
   if(h.length<2) return {trend:'new', pct:0, sessions:h.length, plateau:false};
   var last = h[h.length-1].e1rm;
   var prev = h[h.length-2].e1rm;
@@ -5351,6 +5446,10 @@ function liftTrend(exName){
     var gain = ref>0 ? (last-ref)/ref*100 : 0;
     if(gain < 1.0) plateau = true;
   }
+  // F3: ab Wdh-Obergrenze > 12 im Plan ist das E1RM gedeckelt – Fortschritt
+  // sind dort mehr Wdh bei gleichem Gewicht oder mehr Gewicht
+  var pl = planLifts()[canonicalEx(exName)];
+  if(pl && pl.range && pl.range.hi > 12) plateau = repPlateau(exName);
   var regress = last < prev*0.97; // >3 % Abfall = Rückschritt
   return {
     trend: regress ? 'down' : plateau ? 'plateau' : deltaPct>0.5 ? 'up' : 'flat',
@@ -5373,9 +5472,10 @@ function planLifts(){
   return out;
 }
 // Bester Satz je Session (höchstes Gewicht, dabei die meisten Wdh), chronologisch
-function topSetHistory(exName){
+function topSetHistory(exName, since){
   var key = canonicalEx(exName), out = [];
   (AppState.history||[]).slice().sort(function(a, b){ return (a.ts||0) - (b.ts||0); }).forEach(function(sess){
+    if(!sess || (since && !(sess.ts >= since)) || isDeloadSession(sess)) return;
     var best = null;
     (sess.sets||[]).forEach(function(x){
       if(!x || canonicalEx(x.ex)!==key || !(+x.w>0) || !(+x.r>0)) return;
@@ -5387,16 +5487,25 @@ function topSetHistory(exName){
 }
 // Ab Wdh-Obergrenze > 12 deckelt das E1RM (Cap 12 Wdh) – Fortschritt sind dort
 // mehr Wdh bei gleichem Gewicht oder mehr Gewicht (Vergleich über 3 Sessions)
-function repPlateau(exName){
-  var h = topSetHistory(exName);
+function repPlateau(exName, since){
+  var h = topSetHistory(exName, since);
   if(h.length < 3) return false;
   var last = h[h.length-1], ref = h[h.length-3];
   return !(last.w > ref.w || (last.w===ref.w && last.r > ref.r));
 }
 // Übungen, die stagnieren: nur Übungen im aktiven Plan, in den letzten 28 Tagen
-// trainiert; seit ≥3 Sessions ohne Fortschritt (E1RM bzw. Wdh/Gewicht ab > 12 Wdh)
+// trainiert; seit ≥3 Sessions ohne Fortschritt (E1RM bzw. Wdh/Gewicht ab > 12 Wdh).
+// F1: gezählt werden nur Sessions im aktuellen Zyklus (seit Zyklusstart) und keine
+// Deload-Einheiten – sonst wirkt der Deload selbst wie ein Plateau.
+function e1rmPlateauSince(exName, since){
+  var h = e1rmHistory(exName, {noDeload:true}).filter(function(x){ return x.ts >= since; });
+  if(h.length < 3) return false;
+  var last = h[h.length-1].e1rm, ref = h[h.length-3].e1rm;
+  return ref > 0 && (last - ref)/ref*100 < 1.0;
+}
 function stalledLifts(){
   var plan = planLifts(), since = Date.now() - 28*86400000, recent = {};
+  var cycle = 0; try { cycle = +mesoInfo().start || 0; } catch(e){}
   (AppState.history||[]).forEach(function(sess){
     if(!sess || !(sess.ts >= since)) return;
     (sess.sets||[]).forEach(function(s){ if(s && s.ex && s.w && s.r) recent[canonicalEx(s.ex)] = true; });
@@ -5405,9 +5514,8 @@ function stalledLifts(){
   Object.keys(plan).forEach(function(k){
     if(!recent[k]) return;
     var p = plan[k];
-    if(p.range && p.range.hi > 12){ if(repPlateau(k)) stalled.push(p.name); return; }
-    var t = liftTrend(k);
-    if(t.sessions>=3 && t.plateau) stalled.push(p.name);
+    if(p.range && p.range.hi > 12){ if(repPlateau(k, cycle)) stalled.push(p.name); return; }
+    if(e1rmPlateauSince(k, cycle)) stalled.push(p.name);
   });
   return stalled;
 }
@@ -6307,6 +6415,9 @@ function coachSuggestionCore(exName, targetStr){
     return {weight:null, reps:range?range.lo:null, hint:'😌 Deload aktiv: lockere Ausführung, 2–3 Wdh Reserve lassen.'};
   }
 
+  // ── F2 NACH DEM DELOAD: zurück aufs Arbeitsgewicht von davor ──
+  if(!bwMode){ var pdr = postDeloadReturn(exName, range); if(pdr) return pdr; }
+
   // ── PRIORITÄT 0 – TRAININGSPAUSE: Wiedereinstieg statt Progression ──
   // Ohne das schlägt die App nach Wochen Pause unverändert +2,5 kg vor.
   var layoff = layoffStatus(exName);
@@ -6493,10 +6604,14 @@ function coachSuggestionCore(exName, targetStr){
   if(avgRpe !== null && avgRpe <= 7){
     hint = 'Viel Reserve (RIR ≥ 3) – ggf. +'+loadIncrement(workW, exName)+' kg statt nur +1 Wdh.';
   }
-  // Plateau-Hinweis: E1RM seit mehreren Sessions flach → Reiz variieren
+  // Plateau-Hinweis: seit 3 Sessions kein Fortschritt → Reiz variieren.
+  // F3: ab Wdh-Obergrenze > 12 über Wdh/Gewicht (E1RM ist bei 12 Wdh gedeckelt);
+  // die Zahl im Text ist das Prüffenster (3 Sessions), nicht alle Sessions
+  var repBased = range && range.hi > 12;
   var trend = liftTrend(exName);
-  if(trend.plateau && trend.sessions>=3){
-    hint = joinHint(hint, '⚠️ E1RM seit '+trend.sessions+' Sessions flach – Variante wechseln (↑ Schwerer) oder Extra-Satz');
+  if(repBased ? repPlateau(exName) : (trend.plateau && trend.sessions>=3)){
+    hint = joinHint(hint, repBased ? '⚠️ Seit 3 Sessions weder mehr Wdh noch mehr Gewicht – Variante wechseln (↑ Schwerer) oder Extra-Satz'
+                                   : '⚠️ E1RM seit 3 Sessions flach – Variante wechseln (↑ Schwerer) oder Extra-Satz');
   }
   // Kein separater Autoreg-Hinweis mehr (fix/integration, Punkt 4): er
   // widersprach dem eigentlichen Vorschlag; die RIR-Steuerung läuft über die
