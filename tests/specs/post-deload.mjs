@@ -89,4 +89,21 @@ export default function ({ test, assert, loadApp }) {
     assert.match(bank, /⚠️ E1RM seit 3 Sessions flach/);
     assert.doesNotMatch(bank, /seit \d{2,} Sessions/);
   });
+
+  test('F4 Rotation: nach einer Abweichung kommt die am längsten nicht trainierte Einheit', () => {
+    const plan = [
+      { id: 'ua', type: 'gym', name: 'Upper A', ex: [{ n: BANK, s: '4×3-6' }] },
+      { id: 'lo', type: 'gym', name: 'Lower', ex: [{ n: KB, s: '4×3-6' }] },
+      { id: 'ar', type: 'gym', name: 'Arme', optional: true, ex: [{ n: 'Bizeps Curl (LH)', s: '3×8-10' }] },
+      { id: 'ub', type: 'gym', name: 'Upper B', ex: [{ n: 'Schrägbank Bankdrücken (LH)', s: '4×3-6' }] }];
+    const h = (d, name, ex) => S(d, set(ex, 100, 5, 8, 4), { dayName: name });
+    // Do Upper A, Mo Lower, Mi Upper B → als Nächstes Upper A (nicht wieder Lower/Upper B)
+    const c = loadApp({ plan, history: [h('2026-12-10', 'Upper A', BANK), h('2026-12-14', 'Lower', KB), h('2026-12-16', 'Upper B', 'Schrägbank Bankdrücken (LH)')] }, { now: '2026-12-16T18:00:00' });
+    assert.equal(c.nextRotationUnit().name, 'Upper A');
+    // Abweichung: nach Upper A direkt Upper B → als Nächstes Lower (am längsten her), nicht Upper A erneut
+    const d = loadApp({ plan, history: [h('2026-12-07', 'Lower', KB), h('2026-12-09', 'Upper A', BANK), h('2026-12-11', 'Upper B', 'Schrägbank Bankdrücken (LH)'), h('2026-12-14', 'Upper A', BANK)] }, { now: '2026-12-14T18:00:00' });
+    assert.equal(d.nextRotationUnit().name, 'Lower');
+    // ohne Historie: erste Pflicht-Einheit
+    assert.equal(loadApp({ plan }, { now: '2026-12-14T18:00:00' }).nextRotationUnit().name, 'Upper A');
+  });
 }

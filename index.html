@@ -2524,11 +2524,29 @@ function nextRotationUnit(until){
   var ov = AppState.schedule && AppState.schedule.nextOverride, t = until==null ? Date.now() : +new Date(until);
   if(ov && ov.ts <= t && unitById(ov.id) && !(last && last.ts >= ov.ts && last.unit===unitById(ov.id))) return unitById(ov.id);
   var start = last ? units.indexOf(last.unit) + 1 : 0;
+  // F4: unter den Pflicht-Einheiten die, die am längsten nicht trainiert wurde
+  // (nie trainiert = zuerst). Gleichstand → Reihenfolge des Plans ab der zuletzt
+  // trainierten. Bei normaler Reihenfolge identisch mit "die nächste nach der letzten";
+  // nach einer Abweichung wird keine Einheit mehr übersprungen.
+  var best = null;
   for(var k=0; k<units.length; k++){
     var u = units[(start + k) % units.length];
-    if(!u.optional) return u;
+    if(u.optional) continue;
+    var lt = unitLastTs(u, t);
+    if(!best || lt < best.ts) best = {u:u, ts:lt};
   }
-  return units[start % units.length];
+  return best ? best.u : units[start % units.length];
+}
+// Zeitpunkt, an dem eine Einheit zuletzt trainiert wurde (−∞ = nie), inkl. Wochen-Vorschau
+function unitLastTs(u, t){
+  var lt = -Infinity;
+  (AppState.history||[]).forEach(function(e){ if(e && e.ts<=t && e.ts>lt && unitOfSession(e)===u) lt = e.ts; });
+  (AppState.activityLog||[]).forEach(function(a){
+    var ts = activityTs(a);
+    if(a && a.status!=='cancelled' && ts<=t && ts>lt && unitOfSession(a)===u) lt = ts;
+  });
+  if(_forecast) _forecast.events.forEach(function(e){ if(e.unit===u && e.ts<=t && e.ts>lt) lt = e.ts; });
+  return lt;
 }
 // ↑/↓ im Plan: mit der vorherigen bzw. nächsten Gym-Einheit tauschen
 function moveGymDay(idx, dir){
