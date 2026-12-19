@@ -545,6 +545,7 @@ body{background:var(--bg);color:var(--t1);font-family:var(--f);font-size:15px;li
 <!-- ══ PAGE: LOG ══ -->
 <section id="page-log" class="page">
   <div class="sh"><div class="sh-t">Trainings-Log</div></div>
+  <div id="yearReviewCard" class="c" hidden></div>
   <div id="activityLogCard" class="c"></div>
   <div id="logList" class="c"><div style="color:var(--t3);font-size:13px">Noch keine Einträge.</div></div>
 </section>
@@ -3769,7 +3770,105 @@ function saveDayEdit(){
 }
 
 // ── 15. LOG / HISTORY ────────────────────────────────────
+// Jahresrückblick: reine Auswertung des Logs (history), keine KI, speichert nichts.
+// Sichtbar vom 1.12. bis 31.1. (im Januar für das Vorjahr), zugeklappt.
+var ELEPHANT_KG = 5000;
+var MONTHS_SHORT = ['Jan','Feb','Mär','Apr','Mai','Jun','Jul','Aug','Sep','Okt','Nov','Dez'];
+function yearReviewYear(now){
+  var d = new Date(now||Date.now());
+  if(d.getMonth()===11) return d.getFullYear();
+  if(d.getMonth()===0) return d.getFullYear()-1;
+  return null;
+}
+function yearReview(year){
+  var from = new Date(year,0,1).getTime(), to = new Date(year+1,0,1).getTime();
+  var r = {year:year, workouts:0, sets:0, reps:0, kg:0, days:[0,0,0,0,0,0,0], months:[0,0,0,0,0,0,0,0,0,0,0,0],
+    muscles:{}, exSets:{}, exBest:{}, favDay:null, topMuscle:null, topEx:null, elephants:0};
+  (AppState.history||[]).forEach(function(e){
+    if(!e || !(e.ts>=from && e.ts<to)) return;
+    var sets = (e.sets||[]).filter(function(s){ return s && s.ex && ((+s.r||0)>0 || (+s.secs||0)>0); });
+    if(!sets.length) return;
+    r.workouts++;
+    r.days[dayIdxOf(e.ts)]++;
+    var m = new Date(e.ts).getMonth(); r.months[m]++;
+    sets.forEach(function(s){
+      var reps = +s.r||0, w = +s.w||0;
+      r.sets++; r.reps += reps; r.kg += w*reps;
+      r.exSets[s.ex] = (r.exSets[s.ex]||0) + 1;
+      musclesFor(s.ex).forEach(function(x){ r.muscles[x.m] = (r.muscles[x.m]||0) + (x.w||1); });
+      var v = e1rm(w, reps, s.rpe);
+      if(v>0){
+        var b = r.exBest[s.ex] || (r.exBest[s.ex] = {first:null, firstM:null, best:0, last:null, lastM:null});
+        if(b.firstM===null || m<b.firstM){ b.firstM = m; b.first = v; }
+        else if(m===b.firstM && v>b.first) b.first = v;
+        if(b.lastM===null || m>b.lastM){ b.lastM = m; b.last = v; }
+        else if(m===b.lastM && v>b.last) b.last = v;
+        if(v>b.best) b.best = v;
+      }
+    });
+  });
+  r.kg = Math.round(r.kg);
+  r.elephants = Math.round(r.kg/ELEPHANT_KG*10)/10;
+  function argmax(o){ var k=null; Object.keys(o).forEach(function(x){ if(k===null || o[x]>o[k]) k=x; }); return k; }
+  if(r.workouts){
+    var fd = 0; r.days.forEach(function(v, i){ if(v>r.days[fd]) fd = i; }); r.favDay = fd;
+  }
+  r.topMuscle = argmax(r.muscles);
+  r.topEx = argmax(r.exSets);
+  return r;
+}
+var _yrOpen = false;
+function toggleYearReview(){ _yrOpen = !_yrOpen; safeCall(renderYearReview); }
+function renderYearReview(){
+  var c = el('yearReviewCard'); if(!c) return;
+  var y = yearReviewYear(Date.now());
+  var r = y===null ? null : yearReview(y);
+  if(!r || !r.workouts){ c.hidden = true; c.innerHTML = ''; return; }
+  c.hidden = false;
+  var fmt = function(n){ return Math.round(n).toLocaleString('de-DE'); };
+  var head = '<button type="button" onclick="toggleYearReview()" aria-expanded="'+(_yrOpen?'true':'false')+'" style="display:flex;justify-content:space-between;align-items:center;width:100%;min-height:44px;background:none;border:none;color:var(--t1);padding:0;cursor:pointer;text-align:left">'
+    +'<span><span class="sl" style="display:block">Jahresrückblick '+r.year+'</span>'
+    +'<span style="font-size:12px;color:var(--t2)">'+r.workouts+' Workouts · '+fmt(r.kg/1000)+' t bewegt</span></span>'
+    +'<span style="font-size:18px;color:var(--t3)">'+(_yrOpen?'▾':'▸')+'</span></button>';
+  if(!_yrOpen){ c.innerHTML = head; return; }
+  var tile = function(v, l, col){
+    return '<div style="background:var(--card2);border-radius:10px;padding:10px;text-align:center">'
+      +'<div style="font-size:18px;font-weight:700;color:'+col+'">'+v+'</div>'
+      +'<div style="font-size:12px;color:var(--t3);margin-top:3px">'+l+'</div></div>';
+  };
+  var bars = function(vals, labels, hi){
+    var mx = Math.max.apply(null, vals) || 1;
+    return '<div style="display:flex;align-items:flex-end;gap:3px;height:64px;margin-top:6px">'
+      + vals.map(function(v, i){
+        return '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%" title="'+labels[i]+': '+v+'">'
+          +'<div style="width:100%;border-radius:3px;background:'+(i===hi?'var(--accent)':'var(--card2)')+';height:'+Math.max(v?8:2, Math.round(v/mx*48))+'px"></div>'
+          +'<div style="font-size:12px;color:var(--t3);margin-top:3px">'+labels[i]+'</div></div>';
+      }).join('') + '</div>';
+  };
+  var top = r.topEx, best = top && r.exBest[top];
+  var topTxt = top ? '<b>'+esc(top)+'</b> · '+r.exSets[top]+' Sätze'
+    + (best ? (best.lastM>best.firstM ? ' · E1RM '+Math.round(best.first)+' → '+Math.round(best.last)+' kg ('+MONTHS_SHORT[best.firstM]+'–'+MONTHS_SHORT[best.lastM]+')' : ' · E1RM '+Math.round(best.best)+' kg') : '') : '–';
+  var curM = new Date().getFullYear()===r.year ? new Date().getMonth() : 11;
+  var mxM = 0; r.months.forEach(function(v, i){ if(v>r.months[mxM]) mxM = i; });
+  c.innerHTML = head
+    +'<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px">'
+    + tile(r.workouts, 'Workouts', 'var(--accent)') + tile(fmt(r.sets), 'Sätze', 'var(--blue)')
+    + tile(fmt(r.reps), 'Wiederholungen', 'var(--blue)') + tile(fmt(r.kg)+' kg', 'bewegt', 'var(--gold)')
+    +'</div>'
+    +'<div style="font-size:13px;color:var(--t2);margin-top:10px">🐘 Das sind etwa <b style="color:var(--t1)">'+String(r.elephants).replace('.',',')+' Elefanten</b> (je '+fmt(ELEPHANT_KG)+' kg).</div>'
+    +'<div class="sl" style="margin-top:14px">Wochentage</div>'
+    + bars(r.days, ['Mo','Di','Mi','Do','Fr','Sa','So'], r.favDay)
+    +'<div style="font-size:12px;color:var(--t2);margin-top:4px">Lieblingstag: <b>'+WEEKDAYS[r.favDay]+'</b></div>'
+    +'<div class="sl" style="margin-top:14px">Workouts pro Monat</div>'
+    + bars(r.months.slice(0, curM+1), MONTHS_SHORT.slice(0, curM+1).map(function(m){ return m.charAt(0); }), mxM)
+    +'<div style="font-size:13px;color:var(--t2);margin-top:12px;line-height:1.6">'
+    +'💪 Meist trainiert: <b>'+esc(MUSCLE_LABEL[r.topMuscle]||r.topMuscle||'–')+'</b>'
+    +(r.topMuscle ? ' · '+fmt(r.muscles[r.topMuscle])+' Sätze' : '')+'<br>'
+    +'🏆 Top-Übung: '+topTxt+'</div>';
+}
+
 function renderLog(){
+  safeCall(renderYearReview);
   safeCall(renderActivityLog);
   var el_=el('logList'); if(!el_) return;
   var h=Array.isArray(AppState.history)?AppState.history.slice().reverse():[];
