@@ -7,6 +7,7 @@
 //                                         späterer Phasen schon erfüllt sind)
 //   node tests/run.mjs --backup <pfad>    plus Zusammenfassung eines echten
 //                                         Backups (außerhalb des Repos!)
+//   node tests/run.mjs --only a,b         nur diese Testdateien (ohne .mjs)
 //   node tests/run.mjs --verbose          App-Logs mit ausgeben
 //
 // Exit-Code 1, sobald ein Test fehlschlägt. TODOs ändern den Exit-Code nie.
@@ -23,16 +24,17 @@ const SPEC_DIR = path.join(HERE, 'specs');
 
 // ── Argumente ────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
-const opts = { todo: false, verbose: false, backup: null };
+const opts = { todo: false, verbose: false, backup: null, only: null };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--todo') opts.todo = true;
   else if (a === '--verbose') opts.verbose = true;
+  else if (a === '--only') opts.only = String(argv[++i] || '').split(',').filter(Boolean);
   else if (a === '--backup') {
     opts.backup = argv[++i];
     if (!opts.backup) { console.error('--backup braucht einen Pfad'); process.exit(1); }
   } else if (a === '--help' || a === '-h') {
-    console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(2, 13).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+    console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(2, 14).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
     process.exit(0);
   } else { console.error(`Unbekannte Option: ${a} (siehe --help)`); process.exit(1); }
 }
@@ -43,7 +45,7 @@ const PASS = c('32', 'PASS'), FAIL = c('31', 'FAIL'), TODO = c('33', 'TODO');
 
 // ── Tests sammeln ────────────────────────────────────────────────────────
 const groups = [];
-const specFiles = fs.readdirSync(SPEC_DIR).filter((f) => f.endsWith('.mjs')).sort();
+const specFiles = fs.readdirSync(SPEC_DIR).filter((f) => f.endsWith('.mjs') && (!opts.only || opts.only.includes(f.slice(0, -4)))).sort();
 const loadErrors = [];
 for (const file of specFiles) {
   const group = { file, title: file, entries: [] };

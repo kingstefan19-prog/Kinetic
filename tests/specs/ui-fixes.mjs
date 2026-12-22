@@ -117,7 +117,7 @@ export default function ({ test, assert, loadApp, loadFixture, REPO_ROOT }) {
     assert.equal(ctx.recoveryStatus().q, 'low');
     const r = ctx.coachSuggestion(ex, '3×10-12');
     assert.equal(r.weight, 97.5, 'nur ein plateStep (2,5)');
-    assert.match(r.hint, /\+2\.5 kg, Range neu starten\. 😴 Wenig Schlaf → vorsichtige Progression\.$/);
+    assert.match(r.hint, /\+2,5 kg, Range neu starten\. 😴 Wenig Schlaf → vorsichtige Progression\.$/);
   });
 
   test('Fix 5: Hint-Bausteine sind mit Punkt und Leerzeichen verbunden ("Progression. Vor der Pause")', () => {
