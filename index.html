@@ -3951,7 +3951,7 @@ function renderLog(){
       var sets=exMap[exName];
       var setsStr=sets.map(function(s){
         if(s.secs) return s.secs+'s';
-        return (s.w?fmtDe(s.w):'?')+' kg × '+(s.r||'?')+(rirOf(s.rpe)!==null?' @RIR '+rpeFmt(rirOf(s.rpe)):'');
+        return (s.w ? fmtDe(s.w)+' kg' : (s.w===0 ? 'ohne Gewicht' : '? kg'))+' × '+(s.r||'?')+(rirOf(s.rpe)!==null?' @RIR '+rpeFmt(rirOf(s.rpe)):'');
       }).join(' · ');
       var hasPR=sets.some(function(s){return s.pr;});
       var bestE=sessionBestE1rm(sets, exName);
@@ -4151,11 +4151,12 @@ function logUpdateSet(hIdx, sIdx, v){
       var add = parseFloat(v.add)||0;
       if(add<0 || add>200) return false;
       var bw = (+st.w||0) - (+st.add||0);
-      st.add = Math.round(normAddKg(add, bw)*4)/4;
+      if(Math.round(add*4)/4 !== +st.add) st.addOk = true;   // bewusst im Log geändert
+      st.add = Math.round(add*4)/4;
       st.w = Math.round((bw + st.add)*4)/4;
     } else {
-      var w = parseFloat(v.w);
-      if(!(w>0 && w<=500)) return false;
+      var w = parseFloat(v.w)||0;
+      if(!(w>0 || (w===0 && !needsExternalLoad(st.ex))) || w>500) return false;
       st.w = Math.round(w*4)/4;
     }
     st.r = r;
@@ -4411,7 +4412,7 @@ function proceedWithWorkout(dayId, day, applyAdjustments, suggestions, opts){
     dayName: day.name + (applyAdjustments?' (optimiert)':''),
     exercises: exercises.map(function(e){
       var rng = parseRepRange(e.s);
-      var sug = reserveAdjusted(e.n, /\d+\s*s/.test(e.s||'') ? null : rng, coachSuggestion(e.n, e.s), opts.rirBonus);
+      var sug = reserveAdjusted(e.n, e.s, coachSuggestion(e.n, e.s), opts.rirBonus);
       var nSets = rng ? rng.sets : 3;
       if(deloadOn) nSets = Math.max(1, nSets - 1);   // Deload: 1 Satz weniger pro Übung
       var isTimed = !!(e.timed || /\d+s/.test(e.s||'') || /plank/i.test(e.n));
@@ -4474,22 +4475,33 @@ function startWorkout(dayId, opts){
 // Tag mit mehr Reserve (RIR +1, gleicher Fokus wie gestern): Der Vorschlag muss
 // dazu passen. Also keine Steigerung und 1 Wdh weniger, sonst ist schon der
 // erste Satz nach Plan "zu schwer". Nicht unter die Wdh-Untergrenze.
-function reserveAdjusted(exName, rng, sug, bonus){
-  if(!bonus || !sug || !rng || !(+sug.reps>0) || deloadActive()) return sug;
+function reserveAdjusted(exName, sStr, sug, bonus){
+  var rng = parseRepRange(sStr);
+  if(!bonus || !sug || !rng || !(+sug.reps>0) || /\d+\s*s/.test(String(sStr||'')) || deloadActive()) return sug;
   var out = Object.assign({}, sug), isBW = isLoadableBodyweight(exName);
-  var last = recentSessionSets(exName, 1)[0] || [];
-  if(isBW){
-    var la = last.reduce(function(a, x){ return Math.max(a, setAddKg(x)); }, 0);
-    if(last.length && sug.add > la){ out.add = la; out.weight = sug.weight - (sug.add - la); }
-  } else if(!isFixedBodyweight(exName)){
-    var lw = last.length ? lastWorkWeight(exName) : 0;
-    if(lw>0 && sug.weight > lw && !sug.postDeload) out.weight = lw;
+  var last = recentSessionSets(exName, 1)[0] || [], lastLoad = 0, load = isBW ? setAddKg : function(x){ return +x.w||0; };
+  if(last.length) lastLoad = isBW ? last.reduce(function(a, x){ return Math.max(a, setAddKg(x)); }, 0) : lastWorkWeight(exName);
+  var target = isBW ? lastLoad : dbGridWeight(exName, lastLoad);          // Kurzhanteln im 2-kg-Raster
+  // Zurück zum Niveau vor dem Deload ist keine Steigerung
+  var hold = !sug.postDeload && !isFixedBodyweight(exName) && last.length>0 &&
+    (isBW ? sug.add > target : (target>0 && sug.weight > target));
+  var reps = +sug.reps;
+  if(hold){
+    if(isBW){ out.add = target; out.weight = sug.weight!=null ? Math.max(0, sug.weight - (sug.add - target)) : null; }
+    else out.weight = target;
+    // Wdh vom letzten Mal mit diesem Gewicht, nicht die Untergrenze der Steigerung
+    reps = Math.max.apply(null, last.filter(function(x){ return load(x) >= lastLoad; }).map(function(x){ return +x.r||0; }));
   }
-  if(out.weight === sug.weight) out.reps = Math.max(Math.min(rng.lo, +sug.reps), +sug.reps - bonus);
-  if(out.weight === sug.weight && out.reps === sug.reps) return sug;
-  out.hint = joinHint('Heute mehr Reserve (RIR +1): '+(out.weight !== sug.weight ? 'noch keine Steigerung' : '1 Wdh weniger als sonst'),
+  out.reps = Math.max(Math.min(rng.lo, +sug.reps), Math.min(rng.hi, reps - bonus));
+  if(!hold && out.reps === +sug.reps) return sug;
+  out.hint = joinHint('Heute mehr Reserve (RIR +1): '+(hold ? 'noch keine Steigerung' : '1 Wdh weniger als sonst'),
     lastSkipReason(exName)==='pain' ? 'Zuletzt wegen Schmerz übersprungen – leichter starten oder ersetzen' : '');
   return out;
+}
+// Vorschlag für eine Übung in der laufenden Session (Variante, Tausch, Geräteschritt)
+function sessionSuggestion(exName, sStr){
+  var s = AppState.activeSession;
+  return reserveAdjusted(exName, sStr, coachSuggestion(exName, sStr), s ? s.rirBonus : 0);
 }
 
 let _abortPending=false;
@@ -4682,7 +4694,7 @@ function renderWorkout(){
               return '<div class="cb cb-up">'
                 +'🎖️ <b class="tx-g">Zusatzgewicht-Zeit!</b><div class="cb-sub">'+wrapTerms(c.hint)+'</div></div>';
             }
-            if(isRepIncrease){
+            if(isRepIncrease && !isDeload){
               return '<div class="cb cb-up">'
                 +'🔼 <b class="tx-g">Mehr Wiederholungen!</b> '+lastR+' → <b class="tx-g">'+c.reps+' Wdh</b> anpeilen'
                 +'<div class="cb-sub">'+wrapTerms(c.hint)+'</div></div>';
@@ -4860,7 +4872,7 @@ function renderWorkout(){
       if(!AppState.equipSteps) AppState.equipSteps={};
       if(v>0) AppState.equipSteps[cur.n]=Math.round(v*4)/4; else delete AppState.equipSteps[cur.n];
       AppState.save();
-      cur.coach=coachSuggestion(cur.n, cur.s);   // Empfehlung neu, eingetragene Sätze bleiben
+      cur.coach=sessionSuggestion(cur.n, cur.s);   // Empfehlung neu, eingetragene Sätze bleiben
       toast(v>0?'Gewichtsschritt: '+AppState.equipSteps[cur.n]+' kg':'Standard-Gewichtsschritt');
       renderWorkout();
     });
@@ -4942,11 +4954,17 @@ function plausibilityIssue(exName, st, isTimed, isBWex){
   }
   if(isBWex){
     var bwP = bodyWeightKg(), addP = parseFloat(st.add)||0;
-    if(bwP>0 && addP > bwP*1.6) return {kind:'missing', field:'add', msg:fmtDe(addP)+' kg Zusatz? Trag nur ein, was am Gürtel hängt.'};
+    if(st.wOk!=null && +st.wOk===addP) return null;
+    if(bwP>0 && addP > bwP*1.1) return {kind:'weight', field:'add', msg:fmtDe(addP)+' kg Zusatz? Trag nur ein, was am Gürtel hängt.'};
     return null;
   }
   var w = parseFloat(st.w);
-  if(!(w>0)) return {kind:'missing', field:'w', msg:'Gewicht fehlt – ohne Wert wird der Satz nicht gespeichert.'};
+  if(!(w>0)){
+    // Hanging Knee Raise, Ab Wheel, Bench Dips … gehen ohne Gewicht
+    if(needsExternalLoad(exName)) return {kind:'missing', field:'w', msg:'Gewicht fehlt – ohne Wert wird der Satz nicht gespeichert.'};
+    if(st.wOk==null && lastWorkWeight(exName)>0) return {kind:'weight', field:'w', msg:'Kein Gewicht eingetragen. Ohne Zusatzgewicht speichern?'};
+    return null;
+  }
   if(st.wOk!=null && +st.wOk===w) return null;      // schon bestätigt
   var ref = lastWorkWeight(exName);
   if(ref>0 && (w > ref*1.5 || w < ref*0.5)) return {kind:'weight', field:'w', msg:fmtDe(w)+' kg statt '+fmtDe(ref)+' kg?'};
@@ -5020,9 +5038,10 @@ function autoAdjustAfterSet(cur, i){
   if(!dir) return null;
   var isBW = isLoadableBodyweight(cur.n);
   var val = isBW ? (parseFloat(st.add)||0) : (parseFloat(st.w)||0);
-  if(!isBW && !(val > 0)) return null;
+  var isFix = isFixedBodyweight(cur.n);                 // Nordic: ohne kg-Feld, nur Wdh
+  if(!isBW && !isFix && !(val > 0) && needsExternalLoad(cur.n)) return null;
   var ref = adjustRef(cur, isBW);
-  if(val < ref - 0.01) return null;                      // Aufwärm-/Rampensatz zählt nicht
+  if(!isFix && val < ref - 0.01) return null;                      // Aufwärm-/Rampensatz zählt nicht
   var open = [];
   cur.sets.forEach(function(x, j){ if(j!==i && !x.done && !x.manual) open.push(j); });
   if(!open.length) return null;
@@ -5042,7 +5061,7 @@ function autoAdjustAfterSet(cur, i){
     else { field = 'add'; stepTo = function(b){ return Math.max(0, b + dir*2.5); }; }
   } else {
     var step = plateStep(cur.n, val);
-    if(isFixedBodyweight(cur.n)) field = 'r';
+    if(isFix || !(val > 0)) field = 'r';
     // Großer Geräteschritt: lieber Wdh ändern. Fielen die Wdh damit unter den
     // Zielbereich (95 kg × 3 → × 1), ist weniger Gewicht richtig (bis 15 % Sprung).
     else if(step/val > 0.05 && !(dir < 0 && step/val <= 0.15 && belowRange(open, repDelta))) field = 'r';
@@ -5095,7 +5114,7 @@ function undoAutoAdjust(){
 function confirmPlausible(){
   var a = _plausAsk, s = AppState.activeSession; if(!a || !s) return;
   var st = ((s.exercises[a.ex]||{}).sets||[])[a.idx]; if(!st) return;
-  st.wOk = st.w;
+  st.wOk = a.field==='add' ? st.add : (st.w||'');
   _plausAsk = null;
   toggleSetDone(a.idx);
 }
@@ -5318,7 +5337,7 @@ function finishWorkout(){
       const r=parseInt(st.r,10)||0;
       if(ex.isTimed&&st.secs){ sets.push({ex:ex.n,secs:parseInt(st.secs,10),pr:false}); return; }
       if(r>50){ skipped++; return; }                          // Spec 1.1: Wdh 1–50
-      if((w>0||isBWex)&&r>0){
+      if((w>0||isBWex||!needsExternalLoad(ex.n))&&r>0){
         volume+=w*r;
         const rpe=normRpe(st.rpe);                            // Spec 1.1: RPE 5–10, sonst nicht speichern
         // PR = neues Best-E1RM (97,5×10 schlägt 100×1 – Kraft zählt, nicht nur Last)
@@ -5424,6 +5443,10 @@ function equipmentType(exName){
 function isLoadableBodyweight(exName){
   return equipmentType(exName)==='bodyweight' && !/plank|nordic/i.test(String(exName||''));
 }
+// Langhantel, Kurzhantel, Kabel, Maschine: ohne kg-Wert ist der Satz unvollständig
+function needsExternalLoad(exName){
+  return ['barbell','db','db_single','cable_machine'].indexOf(equipmentType(exName)) >= 0;
+}
 // Nordic Curl: reine Körpergewichtsübung. Die Last ist fest – kein kg-Feld,
 // kein −10 % im Deload, keine kg-Steigerung; gesteuert wird über die Wdh.
 function isFixedBodyweight(exName){
@@ -5438,30 +5461,34 @@ function bodyWeightKg(){
   return (wl.length && +wl[0].w>0) ? +wl[0].w : 0;
 }
 // fix/bodyweight: Wer im Feld "Zusatz (kg)" sein Körpergewicht einträgt, meint
-// "ohne Zusatz". Ab 85 % des Körpergewichts gilt der Wert als Gesamtlast:
-// 106 bei 106,7 kg → 0, 115 → 8,75 kg Zusatz (Raster 1,25; unter 2 kg = 0).
+// "ohne Zusatz". Nur Werte dicht am Körpergewicht (92–110 %) gelten als
+// Gesamtlast: 106 bei 106,7 kg → 0, 110 → 3,75 kg Zusatz (Raster 1,25; unter
+// 2 kg = 0). Echte schwere Zusatzlasten (70 kg bei 80 kg) bleiben unverändert.
 function normAddKg(add, bw){
   add = Math.max(0, +add||0); bw = +bw||0;
-  if(!(bw>0) || add < bw*0.85) return add;
+  if(!(bw>0) || add < bw*0.92 || add > bw*1.1) return add;
   var rest = add - bw;
-  if(rest < 2 || rest >= bw*0.85) return 0;   // doppelt eingetragen → kein Zusatz
-  return Math.round(rest/1.25)*1.25;
+  return rest < 2 ? 0 : Math.round(rest/1.25)*1.25;
 }
 // Falsch eingetragene Sätze im Log reparieren (w = Körpergewicht + Körpergewicht).
 // Körpergewicht des Satzes = w − add. Mehrfach ausführbar, liefert die Anzahl.
+// Im Log von Hand gesetzte Werte (addOk) bleiben; die alten Werte werden in
+// DB bwHealLog aufgehoben.
 function healBodyweightHistory(history){
-  var n = 0;
+  var n = 0, old = [];
   (history||[]).forEach(function(sess){
     var hit = false;
-    ((sess&&sess.sets)||[]).forEach(function(x){
-      if(!x || !(+x.add>0) || !isLoadableBodyweight(x.ex)) return;
+    ((sess&&sess.sets)||[]).forEach(function(x, i){
+      if(!x || x.addOk || !(+x.add>0) || !isLoadableBodyweight(x.ex)) return;
       var bw = (+x.w||0) - (+x.add), add = normAddKg(x.add, bw);
       if(add === +x.add) return;
+      old.push({ts:sess.ts, i:i, ex:x.ex, w:x.w, add:x.add});
       x.add = add; x.w = Math.round((bw + add)*4)/4;
       hit = true; n++;
     });
     if(hit) sess.volume = sess.sets.reduce(function(a, x){ return a + (+x.w||0)*(+x.r||0); }, 0);
   });
+  if(n) DB.set('bwHealLog', (DB.get('bwHealLog', [])||[]).concat(old).slice(-200));
   return n;
 }
 // Dasselbe für eine laufende Übung: Sätze, Vorschlag und Referenz
@@ -6627,6 +6654,14 @@ function coachSuggestionCore(exName, targetStr){
     return {weight:null, reps:tReps, hint:joinHint(tHint, sleep && sleep.q!=='ok' ? sleepNote : '')};
   }
 
+  // Übung ohne Zusatzgewicht (Hanging Knee Raise, Ab Wheel …): nur Wdh
+  if(!isFixedBodyweight(exName) && !isLoadableBodyweight(exName) && !last.some(function(x){ return +x.w>0; })){
+    var nMax = Math.max.apply(null, last.map(function(x){ return +x.r||0; })), nLo = range ? range.lo : nMax, nHi = range ? range.hi : nMax + 1;
+    if(deloadActive()) return {weight:null, reps:nLo, hint:'😌 Deload aktiv: '+nLo+' Wdh mit viel Reserve.'};
+    if(nMax >= nHi) return {weight:null, reps:nHi, hint:'Obere Grenze erreicht – langsamer ausführen oder schwerere Variante wählen.'};
+    return {weight:null, reps:Math.max(nLo, nMax + 1), hint:joinHint('Ohne Zusatzgewicht – +1 Wdh anpeilen', sleep && sleep.q!=='ok' ? sleepNote : '')};
+  }
+
   // Nordic Curl: nur Wdh-Progression, das Körpergewicht bleibt (fix/bodyweight)
   if(isFixedBodyweight(exName)){
     var fbw = bodyWeightKg(), fw = fbw>0 ? Math.round(fbw*4)/4 : (Math.max.apply(null, last.map(function(x){ return +x.w||0; })) || null);
@@ -6639,6 +6674,8 @@ function coachSuggestionCore(exName, targetStr){
     var fPd = postDeloadBodyweight(exName, range, 0);
     if(fPd) return {weight:fw, reps:fPd.reps, hint:fPd.hint, postDeload:true};
     if(fReps.every(function(x){ return x >= fHi; })) return {weight:fw, reps:fHi, hint:'Alle Sätze bei '+fHi+' Wdh – jetzt langsamer absenken (4–5 s) statt mehr Wdh.'};
+    var fRpe = avgSessionRpe(last);
+    if(fRpe!==null && fRpe > 9) return {weight:fw, reps:Math.max(fLo, Math.min(fHi, fMax - 1)), hint:'Letztes Mal am Limit – 1 Wdh in Reserve lassen, langsam absenken.'};
     if(sleep && sleep.q==='bad') return {weight:fw, reps:fHold, hint:joinHint('Recovery niedrig – Wdh halten, sauber ausführen', sleepNote)};
     if(fReps.filter(function(x){ return x < fLo; }).length*2 > fReps.length) return {weight:fw, reps:fLo, hint:'Wdh-Ziel verfehlt – Bewegung verkürzen (Teil-ROM) oder mit den Händen helfen.'};
     return {weight:fw, reps:Math.min(fHi, Math.max(fLo, fMax + 1)), hint:'Körpergewicht – +1 Wdh anpeilen.'};
@@ -7124,7 +7161,7 @@ function applyVariant(newName, newRange){
   var oldName = cur.n;
   cur.n=newName; cur.s=newRange||cur.s;
   cur.isTimed=!!(newName&&/plank/i.test(newName));
-  cur.coach=coachSuggestion(newName,cur.s);
+  cur.coach=sessionSuggestion(newName,cur.s);
   const rng=parseRepRange(cur.s);
   const nSets=rng?rng.sets:cur.sets.length||3;
   const w=cur.coach.weight!=null?String(cur.coach.weight):'';
@@ -7305,7 +7342,7 @@ function swapForSession(idx, alt, why){
   var nOpen = Math.max(1, (ex.sets||[]).length - done.length);
   var rng = parseRepRange(alt.s);
   var range = rng ? String(alt.s).replace(/^\d+/, String(nOpen)) : alt.s;
-  var sug = coachSuggestion(alt.n, range);
+  var sug = sessionSuggestion(alt.n, range);
   var isTimed = !!(alt.timed || /\d+s/.test(range||'') || /plank/i.test(alt.n));
   var w = sug.weight!=null ? String(sug.weight) : '', r = sug.reps!=null ? String(sug.reps) : '', a = sug.add!=null ? String(sug.add) : '';
   var nx = {n:alt.n, s:range, isTimed:isTimed, coach:sug, swappedFrom:ex.n, done:false,

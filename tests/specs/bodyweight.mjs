@@ -17,8 +17,8 @@ export default function ({ test, assert, loadApp }) {
 
   test('Zusatz ≈ Körpergewicht heißt "ohne Zusatz"; echter Zusatz bleibt', () => {
     const c = loadApp({});
-    const t = [[0, 0], [2.5, 2.5], [40, 40], [84, 84], [86, 0], [99, 0], [101, 0], [105, 5], [120, 20], [200, 0], [999, 798.75]];
-    for (const [add, want] of t.slice(0, -1)) {
+    const t = [[0, 0], [2.5, 2.5], [40, 40], [84, 84], [88, 88], [94, 0], [99, 0], [101, 0], [105, 5], [120, 120]];
+    for (const [add, want] of t) {
       assert.equal(c.normAddKg(add, 100), want, `${add}`);
       assert.equal(c.normAddKg(c.normAddKg(add, 100), 100), want, `${add} zweimal`);
     }
@@ -104,9 +104,14 @@ export default function ({ test, assert, loadApp }) {
 
   test('Tag mit RIR +1: Vorschlag ohne Steigerung bzw. 1 Wdh weniger, nie unter die Untergrenze', () => {
     const c = loadApp({ history: [S('2026-12-15T17:00:00', BD, [[100, 6, 8]])] }, { now: NOW });
-    const rng = { sets: 3, lo: 5, hi: 8 };
+    const rng = '3×5-8';
     assert.deepEqual(plain([c.reserveAdjusted(BD, rng, { weight: 100, reps: 7, hint: 'x' }, 1)].map((x) => [x.weight, x.reps])), [[100, 6]]);
-    assert.deepEqual(plain([c.reserveAdjusted(BD, rng, { weight: 102.5, reps: 5, hint: 'x' }, 1)].map((x) => [x.weight, x.reps])), [[100, 5]]);
+    assert.deepEqual(plain([c.reserveAdjusted(BD, rng, { weight: 102.5, reps: 5, hint: 'x' }, 1)].map((x) => [x.weight, x.reps])), [[100, 5]], 'letztes Mal 6 Wdh → 5');
+    const top = loadApp({ history: [S('2026-12-15T17:00:00', BD, [[100, 8, 8], [100, 8, 8]])] }, { now: NOW });
+    const t8 = top.reserveAdjusted(BD, rng, top.coachSuggestion(BD, rng), 1);
+    assert.deepEqual([t8.weight, t8.reps], [100, 7], 'verdiente Steigerung vertagt, nicht 100 × 5');
+    const SK = 'Schrägbankdrücken (KH)', kh = loadApp({ history: [S('2026-12-15T17:00:00', SK, [[42.5, 10, 8], [42.5, 10, 8]])] }, { now: NOW });
+    assert.equal(kh.reserveAdjusted(SK, '3×6-10', kh.coachSuggestion(SK, '3×6-10'), 1).weight, 42);
     assert.equal(c.reserveAdjusted(BD, rng, { weight: 100, reps: 7, hint: 'x' }, 0).reps, 7);
   });
 
@@ -144,5 +149,48 @@ export default function ({ test, assert, loadApp }) {
     assert.equal(r.topEx, 'Kniebeuge (LH)');
     assert.equal(r.exSets['Kniebeuge (LH)'], 6);
     assert.equal(r.exBest['Kniebeuge (LH)'].lastM, 4, 'Dezember war nur Deload');
+  });
+
+  test('Echte schwere Zusatzlast bleibt; Korrektur im Log wird nicht wieder überschrieben', () => {
+    const c = loadApp({ user: { weight: 80 }, history: [S('2026-12-15T17:00:00', 'Dips (Brust)', [[150, 5, 8, 70]])] }, { now: NOW });
+    assert.deepEqual(plain([c.AppState.history[0].sets[0].w, c.AppState.history[0].sets[0].add]), [150, 70]);
+    assert.equal(c.logUpdateSet(0, 0, { add: '82', r: '3', rpe: '8' }), true);
+    c.healBodyweightHistory(c.AppState.history);
+    assert.equal(c.AppState.history[0].sets[0].add, 82);
+    const d = loadApp({ user: { weight: 100 }, history: [S('2026-12-15T17:00:00', KZ, [[200, 5, 8, 100]])] }, { now: NOW });
+    assert.equal(d.DB.get('bwHealLog', [])[0].add, 100, 'alter Wert aufgehoben');
+  });
+
+  test('Übungen ohne Gewicht (Hanging Knee Raise) lassen sich abhaken, speichern und steigern', () => {
+    const HK = 'Hanging Knee Raise', c = loadApp({}, { now: NOW });
+    run(c, HK, '3×8-15', [{ r: '12', rpe: '8' }]);
+    assert.equal(c.toggleSetDone(0), 'done');
+    c.finishWorkout();
+    assert.deepEqual(plain([c.AppState.history[0].sets[0].w, c.AppState.history[0].sets[0].r]), [0, 12]);
+    const r = c.coachSuggestion(HK, '3×8-15');
+    assert.deepEqual(plain([r.weight, r.reps]), [null, 13]);
+    c.renderLog();
+    assert.match(c.document.getElementById('logList').innerHTML, /ohne Gewicht × 12/);
+  });
+
+  test('RIR +1 nach dem Deload: Klimmzüge zurück auf Zusatz von davor; gilt auch bei Geräteschritt und Tausch', () => {
+    const c = loadApp({ user: { weight: 100 }, history: [S('2026-12-08T17:00:00', KZ, [[110, 7, 8, 10]]), S('2026-12-15T17:00:00', KZ, [[108.75, 5, 6, 8.75]], { deload: true })] }, { now: NOW });
+    assert.equal(c.reserveAdjusted(KZ, '4×5-8', c.coachSuggestion(KZ, '4×5-8'), 1).add, 10);
+    const d = loadApp({ history: [S('2026-12-15T17:00:00', BD, [[100, 8, 8], [100, 8, 8]])] }, { now: NOW });
+    run(d, BD, '3×5-8', [{ w: '100', r: '7' }]);
+    d.AppState.activeSession.rirBonus = 1;
+    assert.equal(d.sessionSuggestion(BD, '3×5-8').weight, 100);
+  });
+
+  test('Nordic Curl: Anpassung auch beim ersten Mal, nach RIR 0 weniger, im Deload kein "Mehr Wiederholungen"', () => {
+    const c = loadApp({ user: { weight: 100 } }, { now: NOW });
+    const cur = run(c, NC, '2×4-8', [{ r: '7', rpe: '10' }, { r: '7' }]);
+    c.toggleSetDone(0);
+    assert.equal(cur.sets[1].r, '5');
+    const d = loadApp({ user: { weight: 100 }, history: [S('2026-12-15T17:00:00', NC, [[100, 6, 10], [100, 6, 10]])] }, { now: NOW });
+    assert.equal(d.coachSuggestion(NC, '2×4-8').reps, 5);
+    const e = loadApp({ user: { weight: 100 }, history: [S('2026-12-15T17:00:00', NC, [[100, 6, 8], [100, 3, 8]])] }, { now: NOW, db: { deloadUntil: Date.parse(NOW) + 864e5 } });
+    run(e, NC, '2×4-8', [{ r: '4' }], e.coachSuggestion(NC, '2×4-8'));
+    assert.doesNotMatch(html(e), /Mehr Wiederholungen/);
   });
 }
