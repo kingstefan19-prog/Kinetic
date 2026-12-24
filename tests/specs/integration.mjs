@@ -32,10 +32,36 @@ export default function ({ test, assert, loadApp, loadFixture }) {
     assert.equal(alt.rhrStatus(), null);
     assert.equal(alt.recoveryStatus(), null);
     // gestern gemessen → wird gewertet (supprimierte HRV, erhöhter Ruhepuls)
-    const neu = loadApp({ wearableLog: [...base, { d: '2026-10-20', hrv: 40, rhr: 60 }] }, { now: '2026-10-21T08:00:00Z' });
+    const okt = ['2026-10-12', '2026-10-14', '2026-10-15', '2026-10-17', '2026-10-19'].map((d) => ({ d, hrv: 60, rhr: 50 }));
+    const neu = loadApp({ wearableLog: [...okt, { d: '2026-10-20', hrv: 40, rhr: 60 }] }, { now: '2026-10-21T08:00:00Z' });
     assert.equal(neu.hrvStatus().status, 'suppressed');
     assert.equal(neu.rhrStatus().status, 'elevated');
     assert.equal(neu.recoveryStatus().q, 'bad');
+  });
+
+  test('HRV-Baseline: nur Werte der letzten 14 Tage, mindestens 3 – sonst nur Anzeige, keine −5 %', () => {
+    const BD = 'Bankdrücken (LH)', now = '2026-12-24T18:00:00';
+    const history = [{ ts: Date.parse('2026-12-22T17:00:00'), dayName: 'T', durationMs: 3e6, volume: 0, sets: [1, 2, 3].map(() => ({ ex: BD, w: 100, r: 5, rpe: 7.5 })) }];
+    const mk = (days, hrv = 45, rhr = 60) => loadApp({ history, wearableLog: [...days.map((d) => ({ d, hrv: 60, rhr: 50 })), { d: '2026-12-24', hrv, rhr }] }, { now });
+    // drei alte Werte (6+ Wochen): kein Urteil, kein Abzug, auch nicht beim Ruhepuls
+    const alt = mk(['2026-10-20', '2026-10-30', '2026-11-10']);
+    assert.equal(alt.hrvStatus().status, 'baseline');
+    assert.match(alt.hrvStatus().note, /bisher 0/);
+    assert.equal(alt.rhrStatus(), null);
+    assert.equal(alt.coachSuggestion(BD, '4×3-6').weight, 100);
+    assert.match(alt.todayLinesHtml(), /HRV <b>45 ms<\/b>/);
+    assert.doesNotMatch(alt.todayLinesHtml(), /unter Baseline/);
+    // Grenze: 14 Tage vorher zählt (10.12.), 15 Tage nicht (09.12.)
+    assert.equal(mk(['2026-12-09', '2026-12-20', '2026-12-22']).hrvStatus().status, 'baseline');
+    const neu = mk(['2026-12-10', '2026-12-20', '2026-12-22']);
+    assert.equal(neu.hrvStatus().status, 'suppressed');
+    assert.equal(neu.rhrStatus().status, 'elevated');
+    const r = neu.coachSuggestion(BD, '4×3-6');
+    assert.equal(r.weight, 95);
+    assert.match(r.hint, /−5% heute/);
+    assert.doesNotMatch(r.hint, /5-8%/, 'nur eine Prozentangabe');
+    // alte Ausreißer verfälschen den Schnitt nicht
+    assert.equal(mk(['2026-11-01', '2026-12-18', '2026-12-20', '2026-12-22'], 59, 50).hrvStatus().baseline, 60);
   });
 
   // ── 2 Pausen-Schwelle ──

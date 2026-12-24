@@ -6288,13 +6288,23 @@ function isRecentLogDate(d){
   var day = d.slice(0, 10);
   return day >= localDateStr(oldest) && day <= localDateStr();
 }
+// Vergleichswerte (Baseline) für HRV und Ruhepuls: nur Messungen aus den 14 Tagen
+// vor dem aktuellen Wert (höchstens 7), mindestens 3. Drei Werte aus dem Oktober
+// sagen im Dezember nichts aus und dürfen keine Gewichte senken.
+var BASELINE_DAYS = 14, BASELINE_MIN = 3;
 // Neuester Wearable-Eintrag innerhalb der Altersgrenze (chronologisch sortiert)
 function recentWearable(field){
   var logs = (AppState.wearableLog||[]).filter(function(e){ return e && typeof e.d==='string'; })
     .slice().sort(function(a,b){ return a.d<b.d ? -1 : (a.d>b.d ? 1 : 0); });
   for(var i=logs.length-1; i>=0; i--){
     if(logs[i][field] > 0){
-      return isRecentLogDate(logs[i].d) ? {entry:logs[i], prev:logs.slice(Math.max(0, i-7), i)} : null;
+      if(!isRecentLogDate(logs[i].d)) return null;
+      var from = new Date(logs[i].d.slice(0, 10)+'T12:00:00');
+      from.setDate(from.getDate() - BASELINE_DAYS);
+      var oldest = localDateStr(from);
+      return {entry:logs[i], prev:logs.slice(0, i).filter(function(e){
+        return e[field] > 0 && e.d.slice(0, 10) >= oldest;
+      }).slice(-7)};
     }
   }
   return null;
@@ -6311,7 +6321,7 @@ function recentSleepQuality(){
   return            {q:'bad',mod:0.92,note:'⚠️ Schlafmangel → Gewicht reduzieren, Technik priorisieren'};
 }
 
-// ── HRV-Status: heutiger Wert vs. 7-Tage-Baseline (Luna Band / Wearable) ──
+// ── HRV-Status: heutiger Wert vs. Baseline der letzten 14 Tage (Luna Band / Wearable) ──
 // Wissenschaft: HRV-gesteuertes Training liefert signifikant bessere Anpassungen
 // und günstigere Responder-Verteilung als starre Pläne (Düking et al. 2021, Meta-Analyse)
 function hrvStatus(){
@@ -6320,13 +6330,13 @@ function hrvStatus(){
   var cur = recentWearable('hrv');
   if(!cur) return null;
   var today = cur.entry;
-  // Baseline: Durchschnitt der bis zu 7 Einträge davor
-  var prev = cur.prev.filter(function(e){return e.hrv>0;});
-  if(prev.length < 3) return {delta:0, status:'baseline', hrv:today.hrv, note:'HRV-Baseline wird aufgebaut ('+prev.length+'/3 Tage)'};
+  var prev = cur.prev;
+  if(prev.length < BASELINE_MIN) return {delta:0, status:'baseline', hrv:today.hrv,
+    note:'Vergleich ab '+BASELINE_MIN+' früheren Werten aus 14 Tagen (bisher '+prev.length+') – ändert noch keine Gewichte'};
   var baseline = prev.reduce(function(a,e){return a+e.hrv;},0)/prev.length;
   var delta = ((today.hrv - baseline) / baseline) * 100;
   // Ruhepuls als Zweitsignal: deutlich erhöhter RHR (≥ +7%) = Ermüdungsmarker
-  var rhrPrev = cur.prev.filter(function(e){return e.rhr>0;});
+  var rhrPrev = prev.filter(function(e){return e.rhr>0;});
   var rhrElevated = false;
   if(today.rhr && rhrPrev.length >= 3){
     var rhrBase = rhrPrev.reduce(function(a,e){return a+e.rhr;},0)/rhrPrev.length;
@@ -6339,15 +6349,15 @@ function hrvStatus(){
   return {delta:delta, status:'normal', hrv:today.hrv, baseline:Math.round(baseline), note:rhrElevated?'⚠️ Ruhepuls erhöht – beobachten':''};
 }
 
-// ── Ruhepuls-Status: heutiger RHR vs. 7-Tage-Baseline ────────────────────
+// ── Ruhepuls-Status: heutiger RHR vs. Baseline (14 Tage) ─────────────────
 // Ein um ≥5 bpm erhöhter Morgen-Ruhepuls ist ein eigenständiges Frühwarn-
 // signal für Stress/Infekt/Unterrecovery – auch bei unauffälliger HRV.
 function rhrStatus(){
   var cur = recentWearable('rhr');
   if(!cur) return null;
   var today = cur.entry;
-  var prev = cur.prev.filter(function(e){return e.rhr>0;});
-  if(prev.length < 3) return null;                 // Baseline noch im Aufbau
+  var prev = cur.prev;
+  if(prev.length < BASELINE_MIN) return null;                 // Baseline noch im Aufbau
   var base = prev.reduce(function(a,e){return a+e.rhr;},0)/prev.length;
   var delta = today.rhr - base;
   if(delta >= 5) return {delta:delta, status:'elevated', rhr:today.rhr, baseline:Math.round(base),
@@ -6367,7 +6377,8 @@ function recoveryStatus(){
     result = sleep; // kein HRV-Signal → Schlaf-Urteil
   } else if(hrv.status==='suppressed'){
     // HRV supprimiert → überschreibt guten Schlaf (objektive Ermüdung)
-    return {q:'bad', mod:0.92, note:hrv.note+' → −5-8% Gewicht heute', hrv:hrv};
+    // Keine Prozentangabe hier: der Text hängt auch an Vorschlägen, die nicht senken
+    return {q:'bad', mod:0.92, note:hrv.note, hrv:hrv};
   } else if(hrv.status==='elevated' && (!sleep || sleep.q==='ok' || sleep.q==='top')){
     result = {q:'top', mod:1.05, note:hrv.note+' → aggressive Progression möglich', hrv:hrv};
   } else if(sleep){
@@ -6449,7 +6460,7 @@ function importWearableFromURL(){
 }
 
 // 3) Bulk-Import – eine Zeile pro Tag: "JJJJ-MM-TT, HRV, Puls, Schlaf"
-//    Damit steht die 7-Tage-Baseline sofort, statt erst nach einer Woche.
+//    Damit steht die Baseline sofort, statt erst nach ein paar Tagen.
 function importWearableBulk(){
   var ta = el('wb-bulk'); if(!ta) return;
   var okCount=0, badCount=0;
@@ -7808,10 +7819,9 @@ function refreshDataPage(){
     var st=hrvStatus();
     var rs=rhrStatus();
     if(!st && !rs) fb.textContent='Noch keine Wearable-Daten von heute. Trage morgens HRV, Ruhepuls und Schlaf ein.';
-    else if(st && st.status==='baseline') fb.textContent='📊 '+st.note;
     else {
       var parts=[];
-      if(st) parts.push('HRV heute: <b>'+st.hrv+' ms</b> (Baseline '+st.baseline+')'+(st.note?' · '+st.note:''));
+      if(st) parts.push('HRV: <b>'+st.hrv+' ms</b>'+(st.status==='baseline'?'':' (Baseline '+st.baseline+')')+(st.note?' · '+st.note:''));
       if(rs) parts.push('Puls: <b>'+rs.rhr+'</b> (Baseline '+rs.baseline+')'+(rs.note?' · '+rs.note:''));
       fb.innerHTML=parts.join('<br>')||'✅ im Normalbereich';
     }
