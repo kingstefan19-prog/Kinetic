@@ -83,7 +83,7 @@ Akzeptanz: Fixture `bench-oscillation.json` (8,8,6,5) ergibt KEINE Steigerung. B
 
 **2.4 Geräteschritte pro Übung.** Neues optionales Feld `AppState.equipSteps[exName]` (kg). Im Workout pro Übung editierbar ("Gewichtsschritt an deinem Gerät"). `loadIncrement` und `plateStep` nutzen den Wert, wenn gesetzt.
 Hintergrund: Kabel-Seitheben ging von 15 kg direkt auf 20 kg (Gerät) und lief vorher bis 20 Wdh.
-Ist der Schritt größer als 15 % der Last: Empfehlung "erst bis Obergrenze + 3 Wdh, dann steigern".
+Ist der Schritt größer als 15 % der Last: erst Wdh aufbauen, bis die Untergrenze mit dem neuen Gewicht bei RIR 2 realistisch ist (Epley, höchstens 25 Wdh), dann steigern.
 
 **2.5 Niedrige RPE wird zur Steigerung.**
 Ist-Zustand: Bei RPE ≤ 7 nur der Text "ggf. +x kg".

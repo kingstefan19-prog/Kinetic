@@ -127,16 +127,53 @@ export default function ({ test, todo, assert, loadApp, loadFixture }) {
     assert.equal(ctx.loadIncrement(15, 'Face Pulls (Kabel)'), 1.25, 'andere Übungen unverändert');
   });
 
-  test('2.4 Schritt > 15 % der Last → erst bis Obergrenze + 3 Wdh, dann steigern', () => {
+  test('2.4 Schritt > 15 % der Last → erst Wdh aufbauen, bis der Sprung realistisch ist', () => {
     const hist = (reps) => ({ equipSteps: { 'Seitheben (Kabel)': 5 },
       history: [session('2026-10-15', 'Seitheben (Kabel)', reps.map((r) => [15, r, 8]))] });
     const now = { now: '2026-10-20T08:00:00Z' };
     const hold = loadApp(hist([15, 15, 15]), now).coachSuggestion('Seitheben (Kabel)', '3×12-15');
     assert.equal(hold.weight, 15);
     assert.equal(hold.reps, 16);
-    assert.match(hold.hint, /Obergrenze \+ 3/);
-    const go = loadApp(hist([18, 18, 18]), now).coachSuggestion('Seitheben (Kabel)', '3×12-15');
-    assert.equal(go.weight, 20);
+    assert.match(hold.hint, /erst bis 25 Wdh/);
+    assert.equal(loadApp(hist([18, 18, 18]), now).coachSuggestion('Seitheben (Kabel)', '3×12-15').weight, 15, '18 Wdh reichen für 20 kg × 12 nicht');
+    const go = loadApp(hist([25, 25, 25]), now).coachSuggestion('Seitheben (Kabel)', '3×12-15');
+    assert.deepEqual([go.weight, go.reps], [20, 10], 'bei 25 Wdh ist Schluss, mit ehrlicher Wdh-Zahl');
+  });
+
+  test('2.4 Großer Schritt 20 → 25 kg: Curls mit starkem Satz steigern, Seitheben bei 18 Wdh noch nicht', () => {
+    const now = { now: '2026-10-20T08:00:00Z' }, CU = 'Bizeps Curl (Kabel)', SH = 'Seitheben (Kabel)';
+    const go = (ex, rng, rows) => { const r = loadApp({ equipSteps: { [CU]: 5, [SH]: 5 }, history: [session('2026-10-15', ex, rows)] }, now).coachSuggestion(ex, rng); return [r.weight, r.reps]; };
+    assert.deepEqual(go(CU, '2×10-12', [[20, 15, 7], [20, 25, 10]]), [25, 10]);
+    assert.deepEqual(go(CU, '2×10-12', [[20, 15, 7], [20, 15, 7]]), [20, 16]);
+    assert.deepEqual(go(SH, '2×10-15', [[20, 18, 8], [20, 18, 8]]), [20, 19]);
+    assert.deepEqual(go(SH, '2×10-15', [[20, 20, 8]]), [20, 21]);
+    assert.deepEqual(go(SH, '2×10-15', [[20, 21, 8]]), [25, 10]);
+    assert.deepEqual(go(SH, '2×10-15', [[20, 21, 10]]), [20, 20], '21 am Limit reichen nicht: 1 Wdh weniger, nicht zurück auf 15');
+  });
+
+  test('2.4 Wdh-Aufbau bei großem Schritt überlebt Deload und RIR-+1-Tag', () => {
+    const SH = 'Seitheben (Kabel)', equipSteps = { [SH]: 5 };
+    const pre = session('2026-10-08', SH, [[20, 18, 8], [20, 18, 8]]);
+    const dl = loadApp({ equipSteps, history: [pre, { ...session('2026-10-15', SH, [[20, 10, 6]]), deload: true }] }, { now: '2026-10-20T08:00:00Z' });
+    const r = dl.coachSuggestion(SH, '2×10-15');
+    assert.deepEqual([r.weight, r.reps], [20, 17]);
+    const b = loadApp({ equipSteps, history: [pre] }, { now: '2026-10-12T08:00:00Z' });
+    const q = b.reserveAdjusted(SH, '2×10-15', b.coachSuggestion(SH, '2×10-15'), 1);
+    assert.deepEqual([q.weight, q.reps], [20, 18]);
+  });
+
+  test('2.4 Extrem großer Schritt (5 → 10 kg) wird nie erzwungen', () => {
+    const ctx = loadApp({ equipSteps: { 'Seitheben (Kabel)': 5 }, history: [session('2026-10-15', 'Seitheben (Kabel)', [[5, 30, 8]])] }, { now: '2026-10-20T08:00:00Z' });
+    const r = ctx.coachSuggestion('Seitheben (Kabel)', '3×12-15');
+    assert.deepEqual([r.weight, r.reps], [5, 25]);
+    assert.match(r.hint, /Zusatzscheibe/);
+  });
+
+  test('Stillstand: mehr Wdh über 12 zählen als Fortschritt, auch bei Zielbereich 10–12', () => {
+    const CU = 'Bizeps Curl (Kabel)', now = { now: '2026-10-20T08:00:00Z' };
+    const mk = (a) => loadApp({ equipSteps: { [CU]: 5 }, history: a.map((r, i) => session('2026-10-' + (8 + i * 3 + '').padStart(2, '0'), CU, [[20, r, 7]])) }, now);
+    assert.equal(mk([13, 14, 15]).liftTrend(CU).plateau, false);
+    assert.equal(mk([15, 15, 15]).liftTrend(CU).plateau, true);
   });
 
   test('2.4 15-%-Regel greift auch beim Standardschritt (Kurzhantel 12 → 14 kg = 17 %)', () => {

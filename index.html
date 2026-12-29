@@ -4492,7 +4492,8 @@ function reserveAdjusted(exName, sStr, sug, bonus){
     // Wdh vom letzten Mal mit diesem Gewicht, nicht die Untergrenze der Steigerung
     reps = Math.max.apply(null, last.filter(function(x){ return load(x) >= lastLoad; }).map(function(x){ return +x.r||0; }));
   }
-  out.reps = Math.max(Math.min(rng.lo, +sug.reps), Math.min(rng.hi, reps - bonus));
+  var ceil = isBW || isFixedBodyweight(exName) ? rng.hi : repCeiling(exName, +out.weight||0, rng);
+  out.reps = Math.max(Math.min(rng.lo, +sug.reps), Math.min(ceil, reps - bonus));
   if(!hold && out.reps === +sug.reps) return sug;
   out.hint = joinHint('Heute mehr Reserve (RIR +1): '+(hold ? 'noch keine Steigerung' : '1 Wdh weniger als sonst'),
     lastSkipReason(exName)==='pain' ? 'Zuletzt wegen Schmerz übersprungen – leichter starten oder ersetzen' : '');
@@ -5618,7 +5619,9 @@ function postDeloadReturn(exName, range){
     return b;
   };
   var p = top(pre), lastS = sess[sess.length-1], l = top(lastS);
-  if(!p || !l || l.w >= p.w) return null;           // schon zurück
+  // Deload mit gleichem Gewicht (Geräteschritt zu groß): nur die Wdh waren reduziert
+  var sameW = !!p && !!l && lastS===sess[di] && l.w===p.w && l.r < p.r;
+  if(!p || !l || (l.w >= p.w && !sameW)) return null;   // schon zurück
   var w = p.w;
   if(lastS !== sess[di]){
     // Vor dem Deload schon unter dem Wdh-Ziel und danach bewusst leichter: nicht zurückspringen
@@ -5628,7 +5631,7 @@ function postDeloadReturn(exName, range){
     if(avg !== null && avg >= 9) w = Math.min(p.w, l.w + loadIncrement(l.w, exName));
   }
   if(dbGridApplies(exName)) w = dbGridWeight(exName, w);
-  var lo = range ? range.lo : 1, hi = range ? range.hi : p.r;
+  var lo = range ? range.lo : 1, hi = range ? repCeiling(exName, w, range) : p.r;
   var reps = Math.max(lo, Math.min(hi, p.r - 1));
   return {weight:w, reps:reps, postDeload:true,
     hint:'Nach dem Deload zurück aufs Arbeitsgewicht von davor ('+fmtDe(p.w)+' kg × '+p.r+'). Der Deload senkt die Ermüdung, nicht die Kraft – ab hier wieder normal steigern.'};
@@ -5709,7 +5712,7 @@ function liftTrend(exName){
   // F3: ab Wdh-Obergrenze > 12 im Plan ist das E1RM gedeckelt – Fortschritt
   // sind dort mehr Wdh bei gleichem Gewicht oder mehr Gewicht
   var pl = planLifts()[canonicalEx(exName)];
-  if(pl && pl.range && pl.range.hi > 12) plateau = repPlateau(exName);
+  if((pl && pl.range && pl.range.hi > 12) || pastE1rmCap(exName)) plateau = repPlateau(exName);
   var regress = last < prev*0.97; // >3 % Abfall = Rückschritt
   return {
     trend: regress ? 'down' : plateau ? 'plateau' : deltaPct>0.5 ? 'up' : 'flat',
@@ -5747,6 +5750,12 @@ function topSetHistory(exName, since){
 }
 // Ab Wdh-Obergrenze > 12 deckelt das E1RM (Cap 12 Wdh) – Fortschritt sind dort
 // mehr Wdh bei gleichem Gewicht oder mehr Gewicht (Vergleich über 3 Sessions)
+// Über 12 Wdh ist das E1RM gedeckelt (20 kg × 15 = 20 kg × 25): Fortschritt
+// zeigt sich dort nur in Wdh und Gewicht – auch bei Zielbereichen bis 12
+function pastE1rmCap(exName, since){
+  var h = topSetHistory(exName, since);
+  return h.length>0 && h[h.length-1].r > 12;
+}
 function repPlateau(exName, since){
   var h = topSetHistory(exName, since);
   if(h.length < 3) return false;
@@ -5774,7 +5783,7 @@ function stalledLifts(){
   Object.keys(plan).forEach(function(k){
     if(!recent[k]) return;
     var p = plan[k];
-    if(p.range && p.range.hi > 12){ if(repPlateau(k, cycle)) stalled.push(p.name); return; }
+    if((p.range && p.range.hi > 12) || pastE1rmCap(k, cycle)){ if(repPlateau(k, cycle)) stalled.push(p.name); return; }
     if(e1rmPlateauSince(k, cycle)) stalled.push(p.name);
   });
   return stalled;
@@ -5948,6 +5957,29 @@ function belowPreLayoff(ref, sets){
   return curW < ref.w || curE < e1rm(ref.w, ref.r) - 0.05;
 }
 
+// Großer Geräteschritt (> 15 % der Last, z. B. Kabel 20 → 25 kg): erst steigern,
+// wenn die Untergrenze mit dem neuen Gewicht bei RIR 2 realistisch ist.
+// Epley ohne die 12er-Kappe: 20 kg × 18 (RIR 2) → 25 kg × 8, für 10 braucht es 21.
+// Liefert {ok, reps (mit neuem Gewicht), need (Wdh mit altem Gewicht)}.
+var BIG_STEP = 0.15, BIG_STEP_MAX_REPS = 25;
+function bigStepCheck(w, inc, sets, lo){
+  var total = 0;                                   // Wdh bis zum Versagen, bester Satz
+  (sets||[]).forEach(function(x){
+    var rpe = +x.rpe, rir = rpe>=5 && rpe<=10 ? Math.min(4, 10-rpe) : 2;
+    if(+x.r>0) total = Math.max(total, +x.r + rir);
+  });
+  var ratio = (w + inc)/w;
+  var reps = Math.floor(30*((1 + total/30)/ratio - 1) - 2 + 1e-6);
+  var need = Math.ceil(30*(ratio*(1 + (lo + 2)/30) - 1) - 2 - 1e-6);
+  // Sehr große Schritte: bei 25 Wdh ist Schluss, dann auch mit etwas weniger Wdh
+  var capped = need > BIG_STEP_MAX_REPS && total >= BIG_STEP_MAX_REPS + 2 && reps >= Math.max(5, lo - 3);
+  return {ok:reps >= lo || capped, reps:Math.min(lo, reps), need:Math.min(BIG_STEP_MAX_REPS, need), tooBig:need > BIG_STEP_MAX_REPS};
+}
+// Höchste sinnvolle Wdh-Vorgabe: bei großem Geräteschritt laufen die Wdh über die
+// Obergrenze hinaus, sonst würfe jede Vorsichtsregel den Aufbau zurück (18 → 15)
+function repCeiling(exName, w, range){
+  return w>0 && loadIncrement(w, exName)/w > BIG_STEP ? Math.max(range.hi, BIG_STEP_MAX_REPS) : range.hi;
+}
 function justIncreasedWeight(exName){
   var h = AppState.history||[], found = [];
   for(var i=h.length-1; i>=0 && found.length<2; i--){
@@ -6856,7 +6888,7 @@ function coachSuggestionCore(exName, targetStr){
   if(avgRpe !== null && avgRpe > 9){
     // 12 Wdh bei RIR 0 → heute 11 mit Reserve, nicht die Obergrenze (15)
     var hardMax = Math.max.apply(null, workReps);
-    return {weight:workW, reps:range?Math.min(range.hi, Math.max(range.lo, hardMax - 1)):hardMax, hint:joinHint('Hohe Anstrengung (RIR unter 1) – Gewicht halten, 1 Wdh in Reserve lassen', sleepNote&&sleep.q!=='ok' ? sleepNote : '')};
+    return {weight:workW, reps:range?Math.min(repCeiling(exName, workW, range), Math.max(range.lo, hardMax - 1)):hardMax, hint:joinHint('Hohe Anstrengung (RIR unter 1) – Gewicht halten, 1 Wdh in Reserve lassen', sleepNote&&sleep.q!=='ok' ? sleepNote : '')};
   }
   // PRIORITÄT 2b – Wiederaufbau nach Pause: liegt das Gewicht unter dem
   // Vor-Pausen-Niveau und sitzen die Wdh bei RPE ≤ 8, pro Session ein Schritt
@@ -6876,10 +6908,13 @@ function coachSuggestionCore(exName, targetStr){
     var stepH = plateStep(exName, workW);
     var inc = loadIncrement(workW, exName);
     // Großer Gerätesprung (> 15 % der Last): erst Wdh-Puffer aufbauen,
-    // sonst brechen die Wdh nach dem Sprung ein (Kabel-Seitheben 15 → 20 kg)
-    if(range && workW>0 && inc/workW > 0.15 && maxWorkR < range.hi + 3){
-      return {weight:workW, reps:Math.min(range.hi+3, maxWorkR+1),
-              hint:'Nächster Schritt +'+fmtDe(inc)+' kg wären '+Math.round(inc/workW*100)+' % – erst bis '+(range.hi+3)+' Wdh (Obergrenze + 3), dann steigern.'};
+    // sonst brechen die Wdh nach dem Sprung ein (Kabel-Seitheben 20 → 25 kg)
+    var big = range && workW>0 && inc/workW > BIG_STEP
+      ? bigStepCheck(workW, inc, last.filter(function(x){ return +x.w===workW; }), range.lo) : null;
+    if(big && !big.ok){
+      return {weight:workW, reps:Math.min(big.need, maxWorkR+1),
+              hint:'Nächster Schritt +'+fmtDe(inc)+' kg wären '+Math.round(inc/workW*100)+' % – erst bis '+big.need+' Wdh bei RIR 2'
+                +(big.tooBig ? '. Kleiner geht es mit Zusatzscheibe oder anderer Variante.' : ', dann sind '+range.lo+' Wdh mit '+fmtDe(workW+inc)+' kg realistisch.')};
     }
     if(sleep && sleep.q==='bad') inc = Math.max(stepH, Math.round(inc*0.5/stepH)*stepH);
     // "vorsichtige Progression" bei wenig Schlaf: höchstens ein Hantelschritt
@@ -6889,7 +6924,7 @@ function coachSuggestionCore(exName, targetStr){
       ? 'Obere Grenze geschafft → +'+fmtDe(inc)+' kg, Range neu starten.'
       : 'Gewicht zu leicht, nächstes Mal steigern: '+maxWorkR+' Wdh in einem Satz (Obergrenze + 2) → +'+fmtDe(inc)+' kg.';
     if(sleepNote && sleep.q !== 'ok') topNote = joinHint(topNote, sleepNote);
-    return {weight:newW, reps:range?range.lo:workReps[0], hint:topNote};
+    return {weight:newW, reps:big?big.reps:range?range.lo:workReps[0], hint:topNote};
   }
   // PRIORITÄT 3b – Ø RPE ≤ 7 in 2 Sessions hintereinander, Wdh im Zielbereich
   // → echte Steigerung statt nur Hinweis (Spec 2.5)
@@ -6899,7 +6934,7 @@ function coachSuggestionCore(exName, targetStr){
     var rpeB = last2.length===2 ? avgSessionRpe(last2[1]) : null;
     var inRange = workReps.every(function(r){ return r >= range.lo; });
     var incE = loadIncrement(workW, exName);
-    if(rpeA!==null && rpeB!==null && rpeA<=7 && rpeB<=7 && inRange && incE/workW <= 0.15){
+    if(rpeA!==null && rpeB!==null && rpeA<=7 && rpeB<=7 && inRange && incE/workW <= BIG_STEP){
       return {weight:Math.round((workW+incE)*4)/4, reps:range.lo,
               hint:'2 Sessions in Folge mit RIR 3 oder mehr → +'+fmtDe(incE)+' kg, die Reserve nutzen.'};
     }
@@ -6909,13 +6944,13 @@ function coachSuggestionCore(exName, targetStr){
   var maxR = Math.max.apply(null, workReps);
   var targetReps = Math.min(range?range.hi:maxR+1, maxR+1);
   var hint = 'Gleiches Gewicht – +1 Wdh anpeilen.';
-  if(avgRpe !== null && avgRpe <= 7 && loadIncrement(workW, exName)/workW <= 0.15){
+  if(avgRpe !== null && avgRpe <= 7 && loadIncrement(workW, exName)/workW <= BIG_STEP){
     hint = 'Viel Reserve (RIR ≥ 3) – ggf. +'+fmtDe(loadIncrement(workW, exName))+' kg statt nur +1 Wdh.';
   }
   // Plateau-Hinweis: seit 3 Sessions kein Fortschritt → Reiz variieren.
   // F3: ab Wdh-Obergrenze > 12 über Wdh/Gewicht (E1RM ist bei 12 Wdh gedeckelt);
   // die Zahl im Text ist das Prüffenster (3 Sessions), nicht alle Sessions
-  var repBased = range && range.hi > 12;
+  var repBased = (range && range.hi > 12) || pastE1rmCap(exName);
   var trend = liftTrend(exName);
   if(repBased ? repPlateau(exName) : (trend.plateau && trend.sessions>=3)){
     hint = joinHint(hint, repBased ? '⚠️ Seit 3 Sessions weder mehr Wdh noch mehr Gewicht – Variante wechseln (↑ Schwerer) oder Extra-Satz'
