@@ -45,6 +45,15 @@ export default function ({ test, assert, loadApp }) {
     assert.equal(mk([[60, 12, 8]], 60, { sleepLog: [{ h: 4, d: '2026-12-22' }] }).coachSuggestion(PD, RNG).weight, 55);
   });
 
+  test('Zweite Deload-Einheit derselben Übung senkt nicht noch einmal', () => {
+    const db = { deloadUntil: Date.parse(NOW) + 864e5 };
+    const c = loadApp({ equipSteps: { [PD]: 5 }, history: [S('2026-12-12T17:00:00', [[100, 12, 8]]), S(D, [[90, 10, 6]], { deload: true })] }, { now: NOW, db });
+    assert.equal(c.coachSuggestion(PD, RNG).weight, 90);
+    const KZ = 'Klimmzüge', kz = (iso, add, x) => ({ ts: Date.parse(iso), dayName: 'T', durationMs: 3e6, volume: 0, sets: [{ ex: KZ, w: 100 + add, add, r: 6, rpe: 8 }], ...x });
+    const k = loadApp({ user: { weight: 100 }, history: [kz('2026-12-12T17:00:00', 20), kz(D, 17.5, { deload: true })] }, { now: NOW, db });
+    assert.equal(k.coachSuggestion(KZ, '4×5-8').add, 17.5);
+  });
+
   test('Im Training: zu leicht am Maximum → mehr Wdh; Gewicht darüber fragt nach', () => {
     const c = mk([[40, 12, 8]], 40, { equipSteps: { [PD]: 1.25 } });
     const cur = run(c, [{ w: '40', r: '12', rpe: '5' }, { w: '40', r: '12' }]);

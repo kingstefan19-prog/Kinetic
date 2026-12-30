@@ -6705,6 +6705,18 @@ function estimateStartWeight(exName){
     hint:'Schätzung, erster Satz bei RIR 3 – 80 % von '+refs[0]+' ('+fmtDe(ww)+' kg)'};
 }
 
+// Bezug für die −10 %: letzte Einheit VOR dem laufenden Deload. Sonst senkt die
+// zweite Deload-Einheit derselben Übung noch einmal (105 → 95 → 85 kg).
+function deloadBaseSets(exName, last){
+  var h = AppState.history||[], key = canonicalEx(exName);
+  for(var i=h.length-1; i>=0; i--){
+    var ss = (h[i].sets||[]).filter(function(x){ return x && canonicalEx(x.ex)===key && +x.r>0; });
+    if(!ss.length) continue;
+    if(!isDeloadSession(h[i])) return ss;
+    if(Date.now() - h[i].ts > POST_DELOAD_DAYS*86400000) break;
+  }
+  return last;
+}
 function coachSuggestionCore(exName, targetStr){
   var range = parseRepRange(targetStr);
   var last = lastSessionSetsFor(exName);
@@ -6771,11 +6783,12 @@ function coachSuggestionCore(exName, targetStr){
 
   // ── DELOAD AKTIV: −10% aufs Arbeitsgewicht, keine Progression ──
   if(deloadActive() && bwMode){
-    var dAdd = Math.max(0, Math.round((bwWorkAdd*0.9)/1.25)*1.25);
+    var dBase = Math.max.apply(null, deloadBaseSets(exName, last).map(setAddKg));
+    var dAdd = Math.max(0, Math.round((dBase*0.9)/1.25)*1.25);
     return bodyweightResult(bw, dAdd, bwLo, '😌 Deload aktiv: '+(dAdd>0?'Zusatzlast '+fmtDe(dAdd)+' kg, ':'ohne Zusatzlast, ')+'RIR 4–5, Technik-Fokus. Progression pausiert.');
   }
   if(deloadActive()){
-    var allWd = last.map(function(x){return +(x.w)||0;}).filter(function(w){return w>0;});
+    var allWd = deloadBaseSets(exName, last).map(function(x){return +(x.w)||0;}).filter(function(w){return w>0;});
     var dW = allWd.length ? Math.max.apply(null, allWd) : 0;
     if(dW>0){
       var step0 = plateStep(exName, dW);
