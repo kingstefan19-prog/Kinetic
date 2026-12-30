@@ -5736,7 +5736,9 @@ function liftTrend(exName){
   // sind dort mehr Wdh bei gleichem Gewicht oder mehr Gewicht
   var pl = planLifts()[canonicalEx(exName)];
   if((pl && pl.range && pl.range.hi > 12) || pastE1rmCap(exName)) plateau = repPlateau(exName);
-  var regress = last < prev*0.97; // >3 % Abfall = Rückschritt
+  var prog = doubleProgress(exName, pl ? pl.range : null);
+  if(prog) plateau = false;
+  var regress = last < prev*0.97 && !prog; // >3 % Abfall = Rückschritt
   return {
     trend: regress ? 'down' : plateau ? 'plateau' : deltaPct>0.5 ? 'up' : 'flat',
     pct: Math.round(deltaPct*10)/10,
@@ -5760,12 +5762,16 @@ function planLifts(){
 // Bester Satz je Session (höchstes Gewicht, dabei die meisten Wdh), chronologisch
 function topSetHistory(exName, since){
   var key = canonicalEx(exName), out = [];
+  // Klimmzüge, Dips, Nordic: nur die Zusatzlast zählt – sonst sähe jedes
+  // verlorene Kilo Körpergewicht wie ein Rückschritt aus
+  var load = isLoadableBodyweight(exName) ? setAddKg : isFixedBodyweight(exName) ? function(){ return 0; } : function(x){ return +x.w; };
   (AppState.history||[]).slice().sort(function(a, b){ return (a.ts||0) - (b.ts||0); }).forEach(function(sess){
     if(!sess || (since && !(sess.ts >= since)) || isDeloadSession(sess)) return;
     var best = null;
     (sess.sets||[]).forEach(function(x){
       if(!x || canonicalEx(x.ex)!==key || !(+x.w>0) || !(+x.r>0)) return;
-      if(!best || +x.w > best.w || (+x.w===best.w && +x.r > best.r)) best = {w:+x.w, r:+x.r, ts:sess.ts};
+      var w = load(x);
+      if(!best || w > best.w || (w===best.w && +x.r > best.r)) best = {w:w, r:+x.r, ts:sess.ts};
     });
     if(best) out.push(best);
   });
@@ -5789,6 +5795,16 @@ function repPlateau(exName, since){
 // trainiert; seit ≥3 Sessions ohne Fortschritt (E1RM bzw. Wdh/Gewicht ab > 12 Wdh).
 // F1: gezählt werden nur Sessions im aktuellen Zyklus (seit Zyklusstart) und keine
 // Deload-Einheiten – sonst wirkt der Deload selbst wie ein Plateau.
+// Fortschritt nach Double Progression über 3 Sessions: mehr Gewicht (Wdh noch im
+// Zielbereich) oder mehr Wdh. Nach einer geplanten Steigerung sinkt das E1RM
+// rechnerisch (100 kg × 10 → 105 kg × 6) – das ist kein Stillstand.
+function doubleProgress(exName, range, since){
+  var h = topSetHistory(exName, since);
+  if(h.length < 3) return false;
+  var last = h[h.length-1], ref = h[h.length-3];
+  if(last.w > ref.w) return !range || last.r >= range.lo;
+  return last.w===ref.w && last.r > ref.r;
+}
 function e1rmPlateauSince(exName, since){
   var h = e1rmHistory(exName, {noDeload:true}).filter(function(x){ return x.ts >= since; });
   if(h.length < 3) return false;
@@ -5807,7 +5823,7 @@ function stalledLifts(){
     if(!recent[k]) return;
     var p = plan[k];
     if((p.range && p.range.hi > 12) || pastE1rmCap(k, cycle)){ if(repPlateau(k, cycle)) stalled.push(p.name); return; }
-    if(e1rmPlateauSince(k, cycle)) stalled.push(p.name);
+    if(e1rmPlateauSince(k, cycle) && !doubleProgress(k, p.range, cycle)) stalled.push(p.name);
   });
   return stalled;
 }
