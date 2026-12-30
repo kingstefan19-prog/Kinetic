@@ -251,8 +251,8 @@ td .wo-bw{display:block;text-align:center;margin:0;line-height:1.3;color:var(--t
 .wo-var select{flex:1;min-width:140px;min-height:44px;padding:8px;background:var(--card2);border:1px solid var(--border);border-radius:6px;color:var(--t1);font-size:12px}
 .wo-step{margin-top:10px;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--t2)}
 .wo-step>span:first-child{flex:1}
-#equipStepDefault{font-size:12px;color:var(--t3)}
-#equipStepInp{width:84px;min-height:44px;padding:6px 8px;background:var(--card2);border:1px solid var(--border);border-radius:6px;color:var(--t1);font-size:13px}
+#equipStepDefault,.wo-step-sub{font-size:12px;color:var(--t3)}
+#equipStepInp,#equipMaxInp{width:84px;min-height:44px;padding:6px 8px;background:var(--card2);border:1px solid var(--border);border-radius:6px;color:var(--t1);font-size:13px}
 .tx-g{color:var(--green)}.tx-o{color:var(--orange)}.tx-r{color:var(--accent)}.tx-b{color:var(--blue);font-weight:600}.tx-v{color:var(--violet)}
 .td-card{margin-bottom:10px}
 .td-head{display:flex;align-items:center;gap:10px}
@@ -1033,6 +1033,7 @@ const AppState = {
   sleepLog: [],        // [{h,d}]
   wearableLog: [],     // [{d, hrv, rhr}] – Luna Band / Wearable Morgen-Daten
   equipSteps: {},      // {Übungsname: kg} – Gewichtsschritt am eigenen Gerät (optional)
+  equipMax: {},        // {Übungsname: kg} – mehr Gewicht hat das eigene Gerät nicht (optional)
   rpeOffset: null,     // Wdh-Differenz AMRAP vs. RPE-Erwartung, + = Reserve unterschätzt (optional)
   rpeCalib: null,      // {ts, ex, w, expected, actual, refRpe, offset} – letzte Kalibrierung (optional)
   meso: null,          // {start, deloadWeek} – aktueller Mesozyklus (optional, siehe mesoInfo)
@@ -1058,6 +1059,8 @@ const AppState = {
       this.wearableLog   = DB.get('wearableLog', []);
       var es = DB.get('equipSteps', {});
       this.equipSteps    = (es && typeof es==='object' && !Array.isArray(es)) ? es : {};
+      var em = DB.get('equipMax', {});
+      this.equipMax      = (em && typeof em==='object' && !Array.isArray(em)) ? em : {};
       var ro = DB.get('rpeOffset', null), rc = DB.get('rpeCalib', null);
       this.rpeOffset     = (typeof ro==='number' && isFinite(ro)) ? ro : null;
       this.rpeCalib      = (rc && typeof rc==='object' && !Array.isArray(rc)) ? rc : null;
@@ -1145,6 +1148,7 @@ const AppState = {
       DB.set('sleepLog', this.sleepLog);
       DB.set('wearableLog', this.wearableLog);
       DB.set('equipSteps', this.equipSteps||{});
+      DB.set('equipMax', this.equipMax||{});
       DB.set('rpeOffset', this.rpeOffset);
       DB.set('rpeCalib', this.rpeCalib);
       if(this.meso) DB.set('meso', this.meso);
@@ -4669,6 +4673,11 @@ function renderWorkout(){
         <span>Gewichtsschritt an deinem Gerät<br><span id="equipStepDefault">Standard: ${fmtDe(stepDefault)} kg</span></span>
         <input id="equipStepInp" type="number" inputmode="decimal" step="0.25" min="0" placeholder="${stepDefault}" value="${stepVal||''}">
         <span>kg</span>
+      </div>
+      <div class="wo-step">
+        <span>Maximum an deinem Gerät<br><span class="wo-step-sub">Endet der Stapel, steigerst du über Wdh</span></span>
+        <input id="equipMaxInp" type="number" inputmode="decimal" step="0.25" min="0" placeholder="–" aria-label="Maximum an deinem Gerät in kg" value="${equipMaxOf(cur.n)||''}">
+        <span>kg</span>
       </div>`;
 
     // Last im Coach-Text: Körpergewicht nie als kg-Vorgabe, nur ein Zusatz
@@ -4877,6 +4886,16 @@ function renderWorkout(){
       toast(v>0?'Gewichtsschritt: '+AppState.equipSteps[cur.n]+' kg':'Standard-Gewichtsschritt');
       renderWorkout();
     });
+    const maxInp=el('equipMaxInp');
+    if(maxInp) maxInp.addEventListener('change',()=>{
+      const v=parseFloat(maxInp.value);
+      if(!AppState.equipMax) AppState.equipMax={};
+      if(v>0) AppState.equipMax[cur.n]=Math.round(v*4)/4; else delete AppState.equipMax[cur.n];
+      AppState.save();
+      cur.coach=sessionSuggestion(cur.n, cur.s);
+      toast(v>0?'Maximum: '+fmtDe(AppState.equipMax[cur.n])+' kg – danach geht es über Wdh weiter':'Kein Maximum gesetzt');
+      renderWorkout();
+    });
     const vsel=el('varSel');
     if(vsel) vsel.addEventListener('change',()=>{ const[n,sStr]=vsel.value.split('|'); applyVariant(n,sStr); });
     const setInputs=$$('#workoutContent input[data-set-idx]');
@@ -4967,6 +4986,8 @@ function plausibilityIssue(exName, st, isTimed, isBWex){
     return null;
   }
   if(st.wOk!=null && +st.wOk===w) return null;      // schon bestätigt
+  var mxP = equipMaxOf(exName);
+  if(mxP>0 && w > mxP) return {kind:'weight', field:'w', msg:fmtDe(w)+' kg? Dein Gerät endet bei '+fmtDe(mxP)+' kg.'};
   var ref = lastWorkWeight(exName);
   if(ref>0 && (w > ref*1.5 || w < ref*0.5)) return {kind:'weight', field:'w', msg:fmtDe(w)+' kg statt '+fmtDe(ref)+' kg?'};
   // Kurzhanteln gibt es nur in geraden Zahlen (fix/polish, Punkt 5)
@@ -5062,7 +5083,9 @@ function autoAdjustAfterSet(cur, i){
     else { field = 'add'; stepTo = function(b){ return Math.max(0, b + dir*2.5); }; }
   } else {
     var step = plateStep(cur.n, val);
+    var mxA = equipMaxOf(cur.n);
     if(isFix || !(val > 0)) field = 'r';
+    else if(dir > 0 && mxA > 0 && val + step > mxA) field = 'r';      // Stapel zu Ende
     // Großer Geräteschritt: lieber Wdh ändern. Fielen die Wdh damit unter den
     // Zielbereich (95 kg × 3 → × 1), ist weniger Gewicht richtig (bis 15 % Sprung).
     else if(step/val > 0.05 && !(dir < 0 && step/val <= 0.15 && belowRange(open, repDelta))) field = 'r';
@@ -5800,6 +5823,12 @@ function customEquipStep(exName){
   return v > 0 ? v : 0;
 }
 // noCustom: Standardwert ohne eigenen Geräteschritt (für die Anzeige)
+// Vom Nutzer hinterlegtes Maximum am eigenen Gerät (Gewichtsstapel zu Ende), 0 = keins
+var MAXED_REPS = 20;            // am Maximum: Wdh bis hier, danach langsamer oder Variante
+function equipMaxOf(exName){
+  var v = AppState.equipMax ? +AppState.equipMax[exName] : 0;
+  return v > 0 ? v : 0;
+}
 function plateStep(exName, w, noCustom){
   var custom = noCustom ? 0 : customEquipStep(exName);
   if(custom) return custom;
@@ -5829,6 +5858,11 @@ function dbGridWeight(exName, w){
 // ~2–5 % der Last, auf reale Hantel-/Stack-Schritte gelegt. Fixe +2,5 kg
 // wären auf 20 kg Seitheben +12,5 % → Wdh brechen ein → Pseudo-Deload.
 function loadIncrement(w, exName, noCustom){
+  var inc = rawIncrement(w, exName, noCustom), mx = noCustom ? 0 : equipMaxOf(exName);
+  // Letzter Schritt vor dem Maximum darf kleiner sein (102,5 → 105 kg)
+  return mx > 0 && w < mx ? Math.min(inc, mx - w) : inc;
+}
+function rawIncrement(w, exName, noCustom){
   var custom = noCustom ? 0 : customEquipStep(exName);
   if(custom) return custom;                      // Gerät gibt den Sprung vor
   var t = equipmentType(exName);
@@ -5978,6 +6012,8 @@ function bigStepCheck(w, inc, sets, lo){
 // Höchste sinnvolle Wdh-Vorgabe: bei großem Geräteschritt laufen die Wdh über die
 // Obergrenze hinaus, sonst würfe jede Vorsichtsregel den Aufbau zurück (18 → 15)
 function repCeiling(exName, w, range){
+  var mx = equipMaxOf(exName);
+  if(mx > 0 && w >= mx) return Math.max(range.hi, MAXED_REPS);
   return w>0 && loadIncrement(w, exName)/w > BIG_STEP ? Math.max(range.hi, BIG_STEP_MAX_REPS) : range.hi;
 }
 function justIncreasedWeight(exName){
@@ -6631,6 +6667,8 @@ function coachSuggestion(exName, targetStr){
   if(res && typeof res.hint==='string') res.hint = joinHint(res.hint);   // sauberes Satzende
   // Jeder Kurzhantel-Vorschlag liegt im 2-kg-Raster (auch Vor-Pausen-Niveau, Schätzungen)
   if(res && typeof res.weight==='number' && res.weight>0) res.weight = dbGridWeight(exName, res.weight);
+  var mx = equipMaxOf(exName);
+  if(mx > 0 && res && res.weight > mx && !isLoadableBodyweight(exName)) res.weight = mx;
   return res;
 }
 
@@ -6890,6 +6928,15 @@ function coachSuggestionCore(exName, targetStr){
     var hardMax = Math.max.apply(null, workReps);
     return {weight:workW, reps:range?Math.min(repCeiling(exName, workW, range), Math.max(range.lo, hardMax - 1)):hardMax, hint:joinHint('Hohe Anstrengung (RIR unter 1) – Gewicht halten, 1 Wdh in Reserve lassen', sleepNote&&sleep.q!=='ok' ? sleepNote : '')};
   }
+  // GERÄT AM MAXIMUM: kein Gewicht mehr zum Auflegen → Wdh, dann Tempo oder Variante
+  var mxW = equipMaxOf(exName);
+  if(mxW > 0 && workW >= mxW && range && !(sleep && sleep.q==='bad')){
+    var mR = Math.max.apply(null, workReps), mCap = Math.max(range.hi, MAXED_REPS);
+    if(mR >= mCap) return {weight:mxW, reps:Math.round((range.lo + range.hi)/2),
+      hint:'Gerät am Maximum ('+fmtDe(mxW)+' kg) und '+mR+' Wdh geschafft – ab jetzt 3–4 Sek. ablassen und 1–2 Sek. in der Dehnung halten, oder Variante wechseln (↑ Schwerer).'};
+    return {weight:mxW, reps:Math.max(range.lo, mR + 1),
+      hint:joinHint('Gerät am Maximum ('+fmtDe(mxW)+' kg) – +1 Wdh anpeilen, bis '+mCap+' Wdh', sleep && sleep.q!=='ok' && sleep.q!=='top' ? sleepNote : '')};
+  }
   // PRIORITÄT 2b – Wiederaufbau nach Pause: liegt das Gewicht unter dem
   // Vor-Pausen-Niveau und sitzen die Wdh bei RPE ≤ 8, pro Session ein Schritt
   // bis zum alten Niveau (Spec 2.6)
@@ -6905,8 +6952,8 @@ function coachSuggestionCore(exName, targetStr){
   var maxWorkR = Math.max.apply(null, workReps);
   var overTop = range ? maxWorkR >= range.hi + 2 : false;
   if(hitTop || overTop){
-    var stepH = plateStep(exName, workW);
     var inc = loadIncrement(workW, exName);
+    var stepH = Math.min(plateStep(exName, workW), inc);
     // Großer Gerätesprung (> 15 % der Last): erst Wdh-Puffer aufbauen,
     // sonst brechen die Wdh nach dem Sprung ein (Kabel-Seitheben 20 → 25 kg)
     var big = range && workW>0 && inc/workW > BIG_STEP
@@ -7899,7 +7946,7 @@ function buildBackupObject(){
     user:AppState.user, streak:AppState.streak, lastStreakDate:AppState.lastStreakDate,
     plan:AppState.plan, history:AppState.history, prs:AppState.prs,
     weightLog:AppState.weightLog, sleepLog:AppState.sleepLog,
-    wearableLog:AppState.wearableLog, meals:AppState.meals, equipSteps:AppState.equipSteps,
+    wearableLog:AppState.wearableLog, meals:AppState.meals, equipSteps:AppState.equipSteps, equipMax:AppState.equipMax,
     rpeOffset:AppState.rpeOffset, rpeCalib:AppState.rpeCalib, meso:AppState.meso,
     schedule:AppState.schedule, activityLog:AppState.activityLog
   }};
@@ -7917,6 +7964,7 @@ function applyBackupState(s){
   if(Array.isArray(s.weightLog)) AppState.weightLog=s.weightLog;
   if(Array.isArray(s.sleepLog)) AppState.sleepLog=s.sleepLog;
   if(Array.isArray(s.wearableLog)) AppState.wearableLog=s.wearableLog;
+  if(s.equipMax && typeof s.equipMax==='object' && !Array.isArray(s.equipMax)) AppState.equipMax=s.equipMax;
   if(s.equipSteps && typeof s.equipSteps==='object' && !Array.isArray(s.equipSteps)) AppState.equipSteps=s.equipSteps;
   if(typeof s.rpeOffset==='number' && isFinite(s.rpeOffset)) AppState.rpeOffset=s.rpeOffset;
   if(s.rpeCalib && typeof s.rpeCalib==='object' && !Array.isArray(s.rpeCalib)) AppState.rpeCalib=s.rpeCalib;
