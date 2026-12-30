@@ -177,6 +177,23 @@ export default function ({ test, assert, loadApp, REPO_ROOT }) {
     assert.deepEqual(plain(deloadApp({ 'Seitheben (Kabel)': [[20, 15], [22.5, 10], [22.5, 12]] }).stalledLifts()), [], 'mehr Gewicht = Fortschritt');
   });
 
+  test('5 Geplante Steigerung ist kein Stillstand: E1RM sinkt rechnerisch, Gewicht oder Wdh steigen', () => {
+    const mk = (n, s, rows, extra = {}) => loadApp({ user: { weight: 80 }, meso: { start: Date.parse('2026-12-07T00:00:00'), deloadWeek: null }, plan: [{ id: 'mon', type: 'gym', name: 'A', ex: [{ n, s }] }],
+      history: rows.map((x, i) => ({ ts: Date.parse('2026-12-' + String(10 + i * 4).padStart(2, '0') + 'T17:00:00'), dayName: 'A', durationMs: 3e6, volume: 0,
+        sets: [Object.assign({ ex: n, w: x[0], r: x[1], rpe: x[2] }, x[3] == null ? {} : { add: x[3] })] })), ...extra }, { now: '2026-12-20T18:00:00' });
+    const LZ = 'Latzug (Untergriff eng)', KZ = 'Klimmzüge';
+    const stalled = (...a) => mk(...a).stalledLifts().length;
+    assert.equal(stalled(LZ, '3×6-10', [[70, 9, 8], [70, 10, 8], [75, 6, 8]]), 0, 'mehr Gewicht, Wdh im Bereich');
+    assert.equal(stalled(LZ, '3×10-12', [[50, 10, 8], [50, 11, 8], [50, 12, 8]]), 0, 'mehr Wdh trotz 12er-Kappe');
+    assert.equal(stalled(KZ, '4×5-8', [[82, 7, 7, 0], [81, 8, 8, 0], [80, 9, 9, 0]]), 0, 'mehr Wdh bei sinkendem Körpergewicht');
+    // echter Stillstand bleibt erkannt
+    assert.equal(stalled(LZ, '3×6-10', [[70, 8, 8], [70, 8, 8], [70, 8, 8]]), 1);
+    assert.equal(stalled(LZ, '3×6-10', [[70, 9, 8], [70, 8, 8], [75, 4, 9]]), 1, 'mehr Gewicht, aber unter dem Zielbereich');
+    assert.equal(stalled(LZ, '3×6-10', [[75, 8, 8], [75, 7, 8], [70, 9, 8]]), 1);
+    const t = mk(LZ, '3×6-10', [[70, 9, 8], [70, 10, 8], [75, 6, 8]]).liftTrend(LZ);
+    assert.deepEqual([t.trend, t.plateau], ['flat', false], 'keine Warnung und kein ▼ nach der Steigerung');
+  });
+
   test('5 needsDeload(): mindestens 2 Übungen UND ein Drittel der Grundübungen; Text relativ', () => {
     // 1 von 4 Grundübungen + 1 Isolation stagnieren → kein Deload
     let c = deloadApp({ 'Bankdrücken (LH)': FLAT, 'Kniebeuge (LH)': UP, 'Rudern (LH Untergriff)': UP, 'Klimmzüge': UP, 'Beinbeuger (sitzend)': [[50, 10], [50, 10], [50, 10]] });
